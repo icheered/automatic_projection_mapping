@@ -1,5 +1,7 @@
 # Automatic projection mapping
 
+> Full project plan, design decisions and status: see [PLAN.md](PLAN.md).
+
 Camera + projector + Gray code structured light = automatic mapping of projector
 pixels to what the camera sees, so any camera-space image can be projected onto a scene.
 
