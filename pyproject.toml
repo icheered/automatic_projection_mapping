@@ -1,17 +1,25 @@
 [project]
 name = "automatic-projection-mapping"
 version = "0.1.0"
-description = "Add your description here"
+description = "Automatic projection mapping via Gray code structured light"
 readme = "README.md"
 authors = [
     { name = "icheered", email = "tjeerd992@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=2.5.5",
+    "opencv-python>=5.1.0.95",
+]
 
 [project.scripts]
-automatic-projection-mapping = "automatic_projection_mapping:main"
+apm = "automatic_projection_mapping:main"
 
 [build-system]
 requires = ["uv_build>=0.12.17,<0.13.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
