@@ -118,3 +118,12 @@ def test_effects_stay_upright_however_the_camera_is_held(turns):
     row, col = np.unravel_index(c.index, c.shape)
     assert np.corrcoef(c.x, col)[0, 1] > 0.99 and np.corrcoef(c.y, row)[0, 1] > 0.99
     assert c.top[1] < c.centers[1, 1] < c.top[2]
+
+
+def test_fireworks_come_one_at_a_time_with_dark_in_between():
+    c = effects.camera_canvas(two_segments())
+    bursts = [effects._burst(c, n) for n in range(-2, 40)]
+    for a, b in zip(bursts, bursts[1:]):
+        assert b["launch"] >= a["launch"] + effects.RISE + effects.LIFE - 1e-9
+    just_before = bursts[12]["launch"] - 0.01
+    assert effects.draw(c, "fireworks", just_before).max() < 20

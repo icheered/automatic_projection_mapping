@@ -9,6 +9,7 @@ describe camera pixels (previews, `apm render` input) or projector pixels
 from __future__ import annotations
 
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import Callable
@@ -345,7 +346,153 @@ def holidays(c: Canvas, t: float, hold: float = 45.0, fade: float = 3.0) -> np.n
     return _cycle(c, t, ("christmas", "winter"), hold, fade)
 
 
+RISE, LIFE, SPREAD = 1.6, 2.6, 3.0  # seconds, seconds, how fast shells open
+EVERY = 5.5  # one rocket per this many seconds; the rest of the time is dark
+
+
+def _burst(c: Canvas, number: int, every: float = EVERY):
+    """The fixed properties of the `number`-th rocket."""
+    rng = np.random.default_rng(number + 1000)
+    height = 2.0 * c.center[1]
+    # aim at an object in the upper part, so that every burst has something to hit
+    targets = np.flatnonzero(c.centers[1:, 1] <= 0.7 * height) + 1
+    if len(targets) == 0:
+        targets = np.arange(1, c.n + 1)
+    at = c.centers[rng.choice(targets)] + rng.uniform(-0.03, 0.03, 2)
+    hue = rng.random()
+    second = hue + (rng.uniform(0.25, 0.5) if rng.random() < 0.4 else 0.0)
+    return dict(
+        # the jitter leaves each rocket done before the next one starts
+        launch=number * every + rng.uniform(0.0, max(every - RISE - LIFE, 0.0)),
+        x=float(at[0]), y=float(at[1]), bottom=height,
+        radius=float(rng.uniform(0.24, 0.45)),
+        colours=hsv(np.array([hue, second]), 0.95),
+        rays=int(rng.integers(16, 30)),
+        speed=rng.uniform(0.75, 1.0, 64).astype(np.float32),
+        turn=float(rng.uniform(0, 6.283)),
+    )
+
+
+
+
+SKY = 720  # width in texels of the picture that holds rockets and sparks
+
+
+def _sky(size: tuple[int, int], bursts: list, t: float) -> np.ndarray:
+    """Rockets, sparks and flashes drawn as a small BGR picture over the scene
+    (x/y units times `SKY`); far cheaper than testing every pixel per spark."""
+    img = np.zeros((size[1], size[0], 3), np.uint8)
+
+    def point(x, y):  # 4 fractional bits for smooth motion
+        return int(round(x * SKY * 16)), int(round(y * SKY * 16))
+
+    def line(p, q, colour, level, width):
+        cv2.line(img, point(*p), point(*q),
+                 tuple(float(v) * 255.0 * level for v in colour), width,
+                 cv2.LINE_AA, 4)
+
+    for b, since in bursts:
+        if since < RISE:  # the climbing rocket and its tail
+            def at(s):
+                progress = max(s, 0.0) / RISE
+                y = b["bottom"] + (b["y"] - b["bottom"]) * (1 - (1 - progress) ** 2)
+                return b["x"] + 0.003 * np.sin(y * 150.0), y
+
+            for i in range(7, -1, -1):
+                line(at(since - 0.035 * (i + 1)), at(since - 0.035 * i),
+                     (0.45, 0.8, 1.0), 1.0 - i / 8.5, 3)
+            continue
+        age = since - RISE
+        fade = max(0.0, 1.0 - age / LIFE)
+        white_hot = np.exp(-4.0 * age)
+        tint = b["colours"][0] * (1 - white_hot) + white_hot
+        strength = min(1.0, 1.6 * fade)
+        for ring, (rays, reach) in enumerate(
+                ((b["rays"], 1.0), (b["rays"] * 2 // 3, 0.55))):
+            for ray in range(rays):
+                angle = 6.2832 * (ray + 0.5 - 0.5 * ring) / rays - b["turn"]
+                speed = reach * b["speed"][ray + 32 * ring]
+
+                def at(a):
+                    r = b["radius"] * speed * (1.0 - np.exp(-SPREAD * max(a, 0.0)))
+                    return (b["x"] + r * np.cos(angle),
+                            b["y"] + 0.022 * a * a + r * np.sin(angle))
+
+                lag = 0.07 + 0.22 * fade
+                for i in (2, 1, 0):  # tail first, so the head stays brightest
+                    line(at(age - lag * (i + 1) / 3), at(age - lag * i / 3), tint,
+                         strength * (1.0, 0.55, 0.25)[i], 3 - i)
+        if age < 0.25:
+            cv2.circle(img, point(b["x"], b["y"]), int(0.045 * SKY * 16),
+                       (255.0 * (1 - age / 0.25),) * 3, -1, cv2.LINE_AA, 4)
+    return cv2.add(img, cv2.GaussianBlur(img, (0, 0), 2.5))  # glow
+
+
+_sky_lock = threading.Lock()
+_sky_last: tuple = (None, None)
+
+
+def _shared_sky(key: tuple, size: tuple[int, int], bursts: list, t: float) -> np.ndarray:
+    """`_sky`, drawn once per frame although `draw` evaluates effects in parallel
+    chunks (drawing the lines holds the interpreter lock)."""
+    global _sky_last
+    with _sky_lock:
+        if _sky_last[0] != key:
+            _sky_last = (key, _sky(size, bursts, t))
+        return _sky_last[1]
+
+
+def fireworks(c: Canvas, t: float, every: float = EVERY) -> np.ndarray:
+    """In the dark, one rocket at a time climbs the shelves and bursts: sparks fly, and the shock wave sets
+    each object it reaches alight in the burst's colour, leaving glitter on the
+    outlines as it dies."""
+    bursts = []
+    first = int(np.floor((t - RISE - LIFE) / every)) - 1
+    for number in range(first, int(np.floor(t / every)) + 1):
+        b = _burst(c, number, every)
+        if 0 <= t - b["launch"] <= RISE + LIFE:
+            bursts.append((b, t - b["launch"]))
+
+    # light on the objects: summed per segment, then looked up once per pixel
+    light = np.zeros((c.n + 1, 3), np.float32)
+    glitter = np.zeros(c.n + 1, np.float32)
+    for b, since in bursts:
+        age = since - RISE
+        if age < 0:
+            continue
+        # objects ignite when the shock wave reaches their middle
+        away = np.hypot(c.centers[:, 0] - b["x"], c.centers[:, 1] - b["y"])
+        share = np.clip(away / b["radius"], 0.0, 0.999)
+        lit_for = age + np.log1p(-share) / SPREAD  # time since the wave arrived
+        reached = (away < b["radius"]) & (lit_for > 0)
+        flare = np.where(
+            reached, np.exp(-2.4 * np.maximum(lit_for, 0)) * (1.0 - 0.45 * share), 0.0
+        ).astype(np.float32)
+        light += b["colours"][c.swatch % 2] * flare[:, None]
+        glitter = np.maximum(glitter, reached * max(0.0, 1.0 - age / LIFE) ** 2)
+
+    lab = c.label
+    rim = np.exp(-c.edge / 2.5)
+    out = light.take(lab, axis=0)
+    out *= (0.55 + 0.45 * rim)[:, None]
+    for channel, level in enumerate((0.03, 0.011, 0.006)):  # barely there outlines
+        out[:, channel] += level * rim
+    # glitter left behind on the outlines
+    edge = np.flatnonzero((c.edge < 4.0) & (glitter[lab] > 0))
+    grain = _hash(np.floor(c.x[edge] * 260.0), np.floor(c.y[edge] * 260.0),
+                  float(np.floor(t * 14.0) % 97))
+    out[edge] += (0.9 * (grain > 0.965) * glitter[lab[edge]])[:, None].astype(np.float32)
+
+    size = (int(2 * c.center[0] * SKY) + 2, int(2 * c.center[1] * SKY) + 2)
+    sky = _shared_sky((id(c.centers), t, every), size, bursts, t)
+    column = np.clip((c.x * SKY).astype(np.int32), 0, size[0] - 1)
+    row = np.clip((c.y * SKY).astype(np.int32), 0, size[1] - 1)
+    out += sky.reshape(-1, 3).take(row * size[0] + column, axis=0) * np.float32(1 / 255)
+    return np.minimum(out, 1.0, out=out)
+
+
 EFFECTS: dict[str, Callable[[Canvas, float], np.ndarray]] = {
+    "fireworks": fireworks,
     "christmas": christmas,
     "winter": winter,
     "holidays": holidays,
