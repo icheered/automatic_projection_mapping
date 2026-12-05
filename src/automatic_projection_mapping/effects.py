@@ -47,6 +47,8 @@ class Canvas:
     center: tuple[float, float]  # middle of the content in x/y units
     swatch: np.ndarray  # (n+1,) palette index, differing between neighbours
     top: np.ndarray  # (n+1,) highest point of each segment in y units
+    extent: np.ndarray  # (n+1, 2) width and height of each segment in x/y units
+    rise: np.ndarray  # height above the bottom of the scene in y units
 
     @property
     def n(self) -> int:
@@ -135,25 +137,35 @@ def _frame(labels: np.ndarray, down: tuple[float, float]):
     center = (float((xs.max() - x0) / 2 / scale), float((ys.max() - y0) / 2 / scale))
     top = np.full(n + 1, ys.max(), np.float64)
     np.minimum.at(top, lab, ys)
-    return x0, y0, scale, centers, center, ((top - y0) / scale).astype(np.float32)
+    low = np.full((n + 1, 2), np.inf)
+    high = np.full((n + 1, 2), -np.inf)
+    for axis, values in enumerate((xs, ys)):
+        np.minimum.at(low[:, axis], lab, values)
+        np.maximum.at(high[:, axis], lab, values)
+    extent = (np.maximum(high - low, 0) / scale).astype(np.float32)
+    top = ((top - y0) / scale).astype(np.float32)
+    return x0, y0, scale, centers, center, top, extent
 
 
 def _canvas(labels, lab_img, cam_x, cam_y, edge_img, down) -> Canvas:
-    x0, y0, scale, centers, center, top = _frame(labels, down)
+    x0, y0, scale, centers, center, top, extent = _frame(labels, down)
     cam_x, cam_y = _rotate(cam_x, cam_y, down)
     index = np.flatnonzero(lab_img)
     to_reference = REFERENCE_WIDTH / scale
+    y = ((cam_y.ravel()[index] - y0) / scale).astype(np.float32)
     return Canvas(
         lab_img.shape,
         index,
         lab_img.ravel()[index].astype(np.int32),
         ((cam_x.ravel()[index] - x0) / scale).astype(np.float32),
-        ((cam_y.ravel()[index] - y0) / scale).astype(np.float32),
+        y,
         (edge_img.ravel()[index] * to_reference).astype(np.float32),
         centers,
         center,
         neighbour_colouring(labels, len(PALETTE)),
         top,
+        extent,
+        2.0 * center[1] - y,
     )
 
 
@@ -171,8 +183,12 @@ def projector_canvas(labels: np.ndarray, inv: InverseMap) -> Canvas:
     lab = cv2.remap(labels.astype(np.float32), inv.map_x, inv.map_y, cv2.INTER_NEAREST)
     lab[~inv.valid] = 0
     edge = inv.warp(edge_distance(labels))
-    return _canvas(labels, lab.astype(np.int32), inv.map_x, inv.map_y, edge,
-                   camera_down(inv))
+    c = _canvas(labels, lab.astype(np.int32), inv.map_x, inv.map_y, edge,
+                camera_down(inv))
+    # the camera sees the projector's lower edge at a slant; measure it in rows
+    rows, columns = np.divmod(c.index, c.shape[1])
+    rise = (rows.max() - rows) / max(np.ptp(columns), 1)
+    return replace(c, rise=rise.astype(np.float32))
 
 
 def hsv(h, s=1.0, v=1.0) -> np.ndarray:
@@ -229,11 +245,56 @@ def sparkle(c: Canvas, t: float) -> np.ndarray:
     return _paint(hsv(hue, 0.85, 0.05 + 0.95 * flash), c, np.ones_like(c.x))
 
 
-def neon(c: Canvas, t: float) -> np.ndarray:
-    """Glowing outlines with a highlight sweeping sideways."""
-    sweep = np.exp(-(((c.x - (t * 0.35) % 1.4 + 0.2) / 0.08) ** 2))
-    base = _paint(hsv(_random(c, 6) + 0.08 * t), c, _glow(c, 3.0))
-    return np.minimum(base + (0.8 * sweep)[:, None], 1.0)
+def _accents(c: Canvas, t: float, every: float = 0.9, lasts: float = 4.5):
+    """How strongly each segment is being singled out (n+1,), 0..1. A new one is
+    picked every `every` seconds, preferably something shaped like a book."""
+    width, height = c.extent[:, 0], c.extent[:, 1]
+    books = np.flatnonzero((height > 1.6 * width) & (height < 0.35))
+    if len(books) < 8:
+        books = np.arange(1, c.n + 1)
+    out = np.zeros(c.n + 1, np.float32)
+    for slot in range(int(np.floor((t - lasts) / every)), int(np.floor(t / every)) + 1):
+        age = (t - slot * every) / lasts
+        if 0.0 < age < 1.0:
+            k = np.random.default_rng(slot + 100_000).choice(books)
+            out[k] = max(out[k], np.sin(np.pi * age) ** 2)  # swell and ebb
+    return out
+
+
+def _beam(c: Canvas, t: float) -> tuple[float, float]:
+    """Where the middle of the wandering flashlight points. The two periods do
+    not divide, so the path keeps changing."""
+    cx, cy = c.center
+    return (cx * (1.0 + 0.85 * np.sin(0.23 * t)),
+            cy * (1.0 + 0.7 * np.sin(0.37 * t + 1.0)))
+
+
+def neon(c: Canvas, t: float, dim: float = 0.42) -> np.ndarray:
+    """Glowing outlines that slowly change colour, brightened by a flashlight
+    wandering over the shelves; now and then a book wakes up in a smoky shimmer
+    at full brightness. Fades out towards the bottom of the scene."""
+    colors = hsv(_random(c, 6) + 0.025 * t)
+    rim = _glow(c, 3.0)
+    accent = _accents(c, t).take(c.label)
+    bx, by = _beam(c, t)
+    away = ((c.x - bx) ** 2 + (c.y - by) ** 2) / 0.21**2
+    beam = np.exp(-away * np.sqrt(away))  # broad middle, soft border
+    level = rim * (dim + (1.0 - dim) * np.maximum(beam, accent))
+    lit = np.flatnonzero(accent)
+    x, y = c.x[lit], c.y[lit]
+    # slow bands of light drifting up through the accented objects
+    wave = np.sin(y * 75.0 + 2.2 * t + 2.0 * np.sin(x * 55.0 - 0.9 * t))
+    smoke = 0.5 + 0.5 * wave * np.sin(x * 130.0 + y * 30.0 + 1.3 * t)
+    level[lit] += accent[lit] * (0.15 + 0.75 * smoke)
+    fade = np.clip(c.rise / 0.07, 0.0, 1.0)
+    fade *= fade * (3.0 - 2.0 * fade)
+    fade += accent * (np.sqrt(fade) - fade)  # accented objects resist a little
+    out = colors.take(c.label, axis=0)
+    out *= np.minimum(level * fade, 1.0)[:, None]
+    # what stands out against the rest: pale wisps and a whiter outline
+    white = accent[lit] * fade[lit] * np.minimum(0.5 * smoke**2 + 0.35 * rim[lit], 1.0)
+    out[lit] += (1.0 - out[lit]) * white[:, None]
+    return out
 
 
 def inspect(c: Canvas, t: float) -> np.ndarray:
@@ -537,7 +598,7 @@ def _chunks(c: Canvas, count: int) -> list[Canvas]:
     cuts = np.linspace(0, len(c.index), count + 1).astype(int)
     return [
         replace(c, index=c.index[s], label=c.label[s], x=c.x[s], y=c.y[s],
-                edge=c.edge[s])
+                edge=c.edge[s], rise=c.rise[s])
         for s in map(slice, cuts[:-1], cuts[1:])
     ]
 
