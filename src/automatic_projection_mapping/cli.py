@@ -1,4 +1,4 @@
-"""Command line: `apm scan | decode | render | show | segment | compose | play`."""
+"""Command line: `apm scan | decode | render | show | segment | compose | play | serve | link | service`."""
 
 from __future__ import annotations
 
@@ -63,7 +63,11 @@ def cmd_decode(a) -> None:
     with np.load(a.captures) as f:
         captures = list(f["captures"])
         proj_size = tuple(int(v) for v in f["proj_size"])
-    _save(build_mapping(captures, proj_size, a.min_contrast, a.lenient_bits), captures, a)
+        reference = f["reference"] if "reference" in f else None
+    m = build_mapping(captures, proj_size, a.min_contrast, a.lenient_bits)
+    if reference is not None:  # remote scans store gray captures + colour photo
+        m.reference = reference
+    _save(m, captures, a)
 
 
 def _save(m: Mapping, captures: list, a) -> None:
@@ -113,7 +117,10 @@ def cmd_segment(a) -> None:
 
 
 def cmd_compose(a) -> None:
-    canvas = effects.camera_canvas(segment.load_labels(a.segments))
+    down = effects.UPRIGHT
+    if a.mapping:
+        down = effects.camera_down(Mapping.load(a.mapping).invert())
+    canvas = effects.camera_canvas(segment.load_labels(a.segments), down)
     _write(a.out, effects.draw(canvas, a.effect, a.time, a.brightness))
     print(f"saved {a.out} (camera space; project with `apm render` + `apm show`)")
 
@@ -140,6 +147,63 @@ def cmd_play(a) -> None:
         elapsed = time.monotonic() - start
         proj.close()
     print(f"{frames} frames, {frames / max(elapsed, 1e-6):.1f} fps")
+
+
+def cmd_serve(a) -> None:
+    import os
+    import signal
+
+    from . import server
+    from .scan import SDLProjector
+    from .stage import Stage
+
+    os.environ["SDL_NO_SIGNAL_HANDLERS"] = "1"  # SIGTERM must stop the server
+
+    def terminate(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, terminate)
+    ip = a.host_ip or server.lan_ip()
+    for _ in range(30):  # as a service we may start before the network
+        if a.host_ip or ip != "127.0.0.1":
+            break
+        time.sleep(2)
+        ip = server.lan_ip()
+    token = server.load_token()
+    camera_token = server.load_token(name="camera-token")
+    base = f"https://{ip}:{a.port}"
+    hub = server.Hub()
+    stage = Stage(lambda: SDLProjector(a.proj_size, a.display), a.proj_size, hub,
+                  Path(a.dir).resolve(), base, not a.no_segment)
+    stop = server.start(
+        server.make_app(hub, token, camera_token, base, stage.preview_file),
+        hub, a.port, server.ssl_context(ip))
+    print(f"camera:  {ip}:{a.port}")
+    print(f"control: https://localhost:{a.port}/?t={token}")
+    print("(self-signed certificate: accept the browser warning once)", flush=True)
+    try:
+        if a.open:
+            stage.open_display()
+        if a.effect:
+            stage.effect = a.effect
+            stage.play()
+        stage.run()
+    finally:
+        stop()
+
+
+def cmd_link(a) -> None:
+    from . import server
+
+    token = server.load_token()
+    print(f"this machine:  https://localhost:{a.port}/?t={token}")
+    print(f"other devices: https://{server.lan_ip()}:{a.port}/?t={token}")
+
+
+def cmd_service(a) -> None:
+    from . import service
+
+    service.run(a.action, Path(a.dir).resolve())
 
 
 def _effect_args(p: argparse.ArgumentParser, default: str) -> None:
@@ -202,6 +266,7 @@ def main() -> None:
     c.add_argument("segments")
     c.add_argument("--out", default="overlay.png")
     c.add_argument("--time", type=float, default=0.0)
+    c.add_argument("--mapping", help="orient effects upright for a rolled camera")
     _effect_args(c, "fill")
     c.set_defaults(fn=cmd_compose)
 
@@ -215,6 +280,29 @@ def main() -> None:
                    help="stop after this long (default: until Esc/q)")
     _effect_args(y, "party")
     y.set_defaults(fn=cmd_play)
+
+    v = sub.add_parser("serve", help="web server: remote camera and controls")
+    v.add_argument("--port", type=int, default=8443)
+    v.add_argument("--dir", default=".", help="where scans are kept")
+    v.add_argument("--proj-size", type=_pair, default=(1920, 1080), metavar="WxH")
+    v.add_argument("--display", type=int, default=None)
+    v.add_argument("--host-ip", help="address to advertise (default: detected)")
+    v.add_argument("--no-segment", action="store_true",
+                   help="do not segment automatically after a scan")
+    v.add_argument("--effect", choices=sorted(effects.EFFECTS),
+                   help="start playing the latest scan right away")
+    v.add_argument("--open", action="store_true",
+                   help="open the projector window right away")
+    v.set_defaults(fn=cmd_serve)
+
+    k = sub.add_parser("link", help="print the link that pairs a device")
+    k.add_argument("--port", type=int, default=8443)
+    k.set_defaults(fn=cmd_link)
+
+    u = sub.add_parser("service", help="run `serve` in the background (systemd)")
+    u.add_argument("action", choices=["install", "uninstall", "status"])
+    u.add_argument("--dir", default=".", help="where scans are kept")
+    u.set_defaults(fn=cmd_service)
 
     a = p.parse_args()
     a.fn(a)

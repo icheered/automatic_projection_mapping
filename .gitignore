@@ -13,3 +13,5 @@ wheels/
 *.npz
 /*.png
 *_debug/
+scans/
+/info.json

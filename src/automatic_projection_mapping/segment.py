@@ -169,7 +169,10 @@ def segment(
             )
             if window == box or not cut_by_window(full, window, box):
                 masks.append(full)
-    return labels_from_masks(masks, lit, min_area=min_area)
+    # `min_area` is meant for a scene about 760 px wide; grow it with resolution
+    ys, xs = box
+    scale = max(1.0, max(ys.stop - ys.start, xs.stop - xs.start) / 760)
+    return labels_from_masks(masks, lit, min_area=int(min_area * scale**2))
 
 
 def save_labels(path: str | Path, labels: np.ndarray) -> None:

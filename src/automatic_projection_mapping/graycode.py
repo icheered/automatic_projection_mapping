@@ -46,7 +46,10 @@ def generate(width: int, height: int) -> list[np.ndarray]:
 
 
 def _gray(img: np.ndarray) -> np.ndarray:
-    img = np.asarray(img, dtype=np.float32)
+    img = np.asarray(img)
+    if img.ndim == 2 and img.dtype == np.uint8:
+        return img.astype(np.int16)  # signed for differences, small at 4K
+    img = img.astype(np.float32)
     return img.mean(axis=2) if img.ndim == 3 else img
 
 

@@ -16,6 +16,29 @@ uv run apm play mapping.npz segments.npz --effect party      # animate; Esc/q to
 uv run pytest
 ```
 
+## Remote camera (phone or any browser)
+```
+uv run --group segment apm service install   # background service, starts with the desktop
+uv run apm link                              # open this once on each device you control from
+uv run apm service status | uninstall
+uv run --group segment apm serve             # or run it in a terminal instead
+```
+The projector window stays closed until a device asks for something to be shown (or "Open
+full screen"); Esc or q on the host closes it and leaves the server running. The control
+page shows the status, lists the scans and their segmentation, and starts effects. Once a
+browser has opened the control link it only needs `host:port`; "Use this device as the
+camera" puts the camera on the same page.
+On the camera device, type the printed `host:port` or scan the QR code (projected on a
+flat patch of the last scan, and shown on the control page). That address only gives
+camera access; the printed control link opens everything. Same network; the certificate is self-signed, so accept the browser warning.
+On the camera device press "Start camera", mount it so it cannot move, then "Scan".
+The page can switch between the cameras and zoom the browser offers; "Check framing"
+reports how many camera pixels the projection covers and whether it is cut off.
+Scans are kept in `scans/<time>/`; segmentation starts automatically (needs the `segment`
+group), after which the current effect plays. Anyone on the network can
+connect as a camera (and aim, scan or stop); the control link holds a secret token
+(stored in `~/.config/apm/`).
+
 Pipeline: `scan` (graycode.py, scan.py) -> `Mapping` file (mapping.py) -> `render` (render.py).
 Then `segment` (segment.py, objects via SAM 2) -> `compose` / `play` (effects.py).
 Effects: sparkle, neon, party (cycles those two), fill, rainbow, ripple, and

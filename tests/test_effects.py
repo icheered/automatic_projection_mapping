@@ -99,3 +99,22 @@ def test_tiles_cover_box_and_cut_masks_are_detected():
 def test_near_duplicates_are_dropped():
     a, b, part = box(10, 50, 10, 50), box(10, 50, 11, 50), box(10, 30, 10, 50)
     assert len(drop_duplicates([a, b, part])) == 2
+
+
+@pytest.mark.parametrize("turns", [0, 1, 2, 3])
+def test_effects_stay_upright_however_the_camera_is_held(turns):
+    # projector space scene: one object high up on the left, one low on the right
+    scene = np.zeros((100, 160), np.int32)
+    scene[10:30, 20:40] = 1
+    scene[70:90, 120:140] = 2
+    ys, xs = np.mgrid[0:100, 0:160].astype(np.float32)
+    # the camera sees the same scene, rolled by quarter turns
+    labels = np.rot90(scene, turns).copy()
+    px, py = (np.rot90(v, turns).copy() for v in (xs, ys))
+    m = Mapping(px, py, np.ones(labels.shape, bool),
+                np.zeros((*labels.shape, 3), np.uint8), (160, 100))
+    c = effects.projector_canvas(labels, m.invert())
+    assert c.centers[1, 0] < c.centers[2, 0] and c.centers[1, 1] < c.centers[2, 1]
+    row, col = np.unravel_index(c.index, c.shape)
+    assert np.corrcoef(c.x, col)[0, 1] > 0.99 and np.corrcoef(c.y, row)[0, 1] > 0.99
+    assert c.top[1] < c.centers[1, 1] < c.top[2]

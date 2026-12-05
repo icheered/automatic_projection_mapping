@@ -1,7 +1,7 @@
 """Per-segment effects, as stills or animation.
 
-Effects are defined in camera space (positions are what the camera saw), but are
-evaluated on a `Canvas`: a list of pixels with precomputed features. A canvas can
+Effects are defined on what the camera saw, turned upright (down is the
+projector's down, however the camera was held), and are evaluated on a `Canvas`: a list of pixels with precomputed features. A canvas can
 describe camera pixels (previews, `apm render` input) or projector pixels
 (playback, no per-frame warping). Needs only numpy and OpenCV.
 """
@@ -52,6 +52,11 @@ class Canvas:
         return len(self.centers) - 1
 
 
+# Outline widths are given in pixels of a scene this wide (the first scan's), and
+# scale with the content so effects look the same with any camera.
+REFERENCE_WIDTH = 720.0
+
+
 def edge_distance(labels: np.ndarray) -> np.ndarray:
     """Distance of every segment pixel to the nearest pixel of another label."""
     lab = labels.astype(np.float32)
@@ -85,13 +90,38 @@ def neighbour_colouring(labels: np.ndarray, colours: int, reach: int = 8) -> np.
     return np.maximum(out, 0)
 
 
-def _frame(labels: np.ndarray):
+UPRIGHT = (0.0, 1.0)
+
+
+def camera_down(inv: InverseMap) -> tuple[float, float]:
+    """The direction in the camera picture (unit x, y) in which projector rows
+    increase. The projector hangs level, so this is "down" in the room even if
+    the camera was rolled or held sideways."""
+    ys, xs = np.nonzero(inv.valid)
+    if len(ys) < 3:
+        return UPRIGHT
+    ys, xs = ys[::17], xs[::17]
+    design = np.stack([xs, ys, np.ones_like(xs)], axis=1).astype(np.float64)
+    seen = np.stack([inv.map_x[ys, xs], inv.map_y[ys, xs]], axis=1)
+    down = np.linalg.lstsq(design, seen, rcond=None)[0][1]
+    length = float(np.hypot(*down))
+    return (float(down[0] / length), float(down[1] / length)) if length > 1e-9 else UPRIGHT
+
+
+def _rotate(x, y, down: tuple[float, float]):
+    """Camera coordinates to (rightwards, downwards) in the room."""
+    dx, dy = down
+    return x * dy - y * dx, x * dx + y * dy
+
+
+def _frame(labels: np.ndarray, down: tuple[float, float]):
     ys, xs = np.nonzero(labels)
     if len(ys) == 0:
         raise ValueError("no segments")
+    lab = labels[ys, xs]
+    xs, ys = _rotate(xs, ys, down)
     x0, y0 = xs.min(), ys.min()
     scale = max(xs.max() - x0, ys.max() - y0, 1)
-    lab = labels[ys, xs]
     n = int(labels.max())
     count = np.maximum(np.bincount(lab, minlength=n + 1), 1)
     centers = np.stack(
@@ -102,21 +132,23 @@ def _frame(labels: np.ndarray):
         axis=1,
     ).astype(np.float32)
     center = (float((xs.max() - x0) / 2 / scale), float((ys.max() - y0) / 2 / scale))
-    top = np.full(n + 1, ys.max(), np.int64)
+    top = np.full(n + 1, ys.max(), np.float64)
     np.minimum.at(top, lab, ys)
     return x0, y0, scale, centers, center, ((top - y0) / scale).astype(np.float32)
 
 
-def _canvas(labels, lab_img, cam_x, cam_y, edge_img) -> Canvas:
-    x0, y0, scale, centers, center, top = _frame(labels)
+def _canvas(labels, lab_img, cam_x, cam_y, edge_img, down) -> Canvas:
+    x0, y0, scale, centers, center, top = _frame(labels, down)
+    cam_x, cam_y = _rotate(cam_x, cam_y, down)
     index = np.flatnonzero(lab_img)
+    to_reference = REFERENCE_WIDTH / scale
     return Canvas(
         lab_img.shape,
         index,
         lab_img.ravel()[index].astype(np.int32),
         ((cam_x.ravel()[index] - x0) / scale).astype(np.float32),
         ((cam_y.ravel()[index] - y0) / scale).astype(np.float32),
-        edge_img.ravel()[index].astype(np.float32),
+        (edge_img.ravel()[index] * to_reference).astype(np.float32),
         centers,
         center,
         neighbour_colouring(labels, len(PALETTE)),
@@ -124,9 +156,9 @@ def _canvas(labels, lab_img, cam_x, cam_y, edge_img) -> Canvas:
     )
 
 
-def camera_canvas(labels: np.ndarray) -> Canvas:
+def camera_canvas(labels: np.ndarray, down: tuple[float, float] = UPRIGHT) -> Canvas:
     ys, xs = np.mgrid[0 : labels.shape[0], 0 : labels.shape[1]].astype(np.float32)
-    return _canvas(labels, labels, xs, ys, edge_distance(labels))
+    return _canvas(labels, labels, xs, ys, edge_distance(labels), down)
 
 
 def projector_canvas(labels: np.ndarray, inv: InverseMap) -> Canvas:
@@ -138,7 +170,8 @@ def projector_canvas(labels: np.ndarray, inv: InverseMap) -> Canvas:
     lab = cv2.remap(labels.astype(np.float32), inv.map_x, inv.map_y, cv2.INTER_NEAREST)
     lab[~inv.valid] = 0
     edge = inv.warp(edge_distance(labels))
-    return _canvas(labels, lab.astype(np.int32), inv.map_x, inv.map_y, edge)
+    return _canvas(labels, lab.astype(np.int32), inv.map_x, inv.map_y, edge,
+                   camera_down(inv))
 
 
 def hsv(h, s=1.0, v=1.0) -> np.ndarray:

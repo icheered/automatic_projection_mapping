@@ -53,6 +53,10 @@ def build_mapping(
     return Mapping(px.astype(np.float32), py.astype(np.float32), valid, ref, (w, h))
 
 
+class WindowClosed(KeyboardInterrupt):
+    """The projector window was dismissed (Esc, q or closing it)."""
+
+
 class SDLProjector:
     """Fullscreen SDL window on the projector's output.
 
@@ -98,7 +102,7 @@ class SDLProjector:
         self.screen.blit(surf, (0, 0))
         self.pg.display.flip()
         if self._quit_requested():
-            raise KeyboardInterrupt
+            raise WindowClosed
 
     def _quit_requested(self) -> bool:
         return any(

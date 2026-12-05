@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apm camera</title>
+<style>
+  body { margin: 0; background: #111; color: #eee; font: 16px system-ui, sans-serif; }
+  main { max-width: 900px; margin: auto; padding: 12px; }
+  video { width: 100%; max-height: 60vh; background: #000; }
+  button, select { font: inherit; padding: 12px 16px; margin: 4px 4px 4px 0; }
+  #message { font-weight: bold; min-height: 1.4em; }
+  pre { white-space: pre-wrap; font-size: 12px; color: #aaa; }
+</style>
+</head>
+<body>
+<main>
+  <div id="message">Press "Start camera".</div>
+  <video id="video" playsinline muted autoplay></video>
+  <div>
+    <select id="device" aria-label="camera"><option value="">Default back camera</option></select>
+    <label id="zoombox" hidden>Zoom <input id="zoom" type="range"> <span id="zoomvalue"></span></label>
+  </div>
+  <div>
+    <select id="size">
+      <option value="1920x1080">1080p</option>
+      <option value="3840x2160">4K</option>
+    </select>
+    <button id="start">Start camera</button>
+    <button id="aim" disabled>White (aim)</button>
+    <button id="framing" disabled>Check framing</button>
+    <button id="scan" disabled>Scan</button>
+    <button id="stop" disabled>Stop</button>
+  </div>
+  <p>Mount the device so it cannot move, see the whole projection, and keep this page in front.</p>
+  <details><summary>Camera details</summary><pre id="details"></pre></details>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const token = new URLSearchParams(location.search).get("t") || "";
+const video = $("video");
+let stream = null, track = null, ws = null, wakeLock = null;
+
+const say = text => { $("message").textContent = text; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Resolves when the video shows a new frame.
+function nextFrame() {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(finish);
+    else {
+      const t = video.currentTime;
+      const poll = () => video.currentTime !== t ? finish() : requestAnimationFrame(poll);
+      requestAnimationFrame(poll);
+    }
+    setTimeout(finish, 500);
+  });
+}
+
+const grabCanvas = document.createElement("canvas");
+const meterCanvas = document.createElement("canvas");
+meterCanvas.width = 64; meterCanvas.height = 36;
+const meter = meterCanvas.getContext("2d", { willReadFrequently: true });
+
+// A tiny gray thumbnail; the host picks the parts that react to the projector.
+function thumbnail() {
+  meter.drawImage(video, 0, 0, 64, 36);
+  const d = meter.getImageData(0, 0, 64, 36).data;
+  const out = new Array(64 * 36);
+  for (let i = 0; i < out.length; i++)
+    out[i] = Math.round((d[4 * i] + d[4 * i + 1] + d[4 * i + 2]) / 3);
+  return out;
+}
+
+async function capture(msg) {
+  await sleep(msg.delay);
+  await nextFrame();
+  const w = video.videoWidth, h = video.videoHeight;
+  grabCanvas.width = w; grabCanvas.height = h;
+  const ctx = grabCanvas.getContext("2d");
+  const n = Math.max(1, msg.average || 1);
+  for (let i = 0; i < n; i++) {
+    if (i) await nextFrame();
+    ctx.globalAlpha = 1 / (i + 1);          // running average
+    ctx.drawImage(video, 0, 0, w, h);
+  }
+  const blob = await new Promise(r => grabCanvas.toBlob(r, "image/jpeg", 0.95));
+  if (!blob) throw new Error("could not encode the frame");
+  const body = await blob.arrayBuffer();
+  const out = new Uint8Array(4 + body.byteLength);
+  new DataView(out.buffer).setUint32(0, msg.id);
+  out.set(new Uint8Array(body), 4);
+  ws.send(out);
+}
+
+async function probe(msg) {
+  const samples = [], start = performance.now();
+  while (performance.now() - start < msg.duration) {
+    await nextFrame();
+    samples.push([performance.now() - start, thumbnail()]);
+  }
+  reply(msg, { samples });
+}
+
+const capabilities = () => (track && track.getCapabilities) ? track.getCapabilities() : {};
+
+let zoom = null;                            // chosen by the user, kept in every change
+
+async function apply(constraint) {
+  const advanced = zoom === null ? [constraint] : [constraint, { zoom }];
+  try { await track.applyConstraints({ advanced }); return true; }
+  catch (e) { return false; }
+}
+
+// Freeze whatever this browser lets us freeze, at the current values.
+async function lock() {
+  const caps = capabilities(), now = track.getSettings ? track.getSettings() : {};
+  const locked = [];
+  const manual = key => (caps[key] || []).includes("manual");
+  if (manual("exposureMode")) {
+    const c = { exposureMode: "manual" };
+    if (caps.exposureTime && now.exposureTime) c.exposureTime = now.exposureTime;
+    if (caps.iso && now.iso) c.iso = now.iso;
+    if (await apply(c)) locked.push("exposure");
+  }
+  if (manual("whiteBalanceMode")) {
+    const c = { whiteBalanceMode: "manual" };
+    if (caps.colorTemperature && now.colorTemperature) c.colorTemperature = now.colorTemperature;
+    if (await apply(c)) locked.push("white balance");
+  }
+  // Only lock focus where the current distance is known and autofocus can be
+  // restored; otherwise "manual" may jump to some default and blur the picture.
+  if (manual("focusMode") && (caps.focusMode || []).includes("continuous")
+      && caps.focusDistance && now.focusDistance > 0) {
+    if (await apply({ focusMode: "manual", focusDistance: now.focusDistance }))
+      locked.push("focus");
+  }
+  await sleep(700);
+  return locked;
+}
+
+// Scale the exposure (manual time if available, else compensation steps).
+async function expose(factor) {
+  const caps = capabilities(), now = track.getSettings ? track.getSettings() : {};
+  let changed = false;
+  if (now.exposureMode === "manual" && caps.exposureTime && now.exposureTime) {
+    // unit is 100 us; longer than 200 ms only slows the camera down
+    const top = Math.min(caps.exposureTime.max, 2000);
+    const value = Math.min(top, Math.max(caps.exposureTime.min, now.exposureTime * factor));
+    if (Math.abs(value - now.exposureTime) >= 1)
+      changed = await apply({ exposureMode: "manual", exposureTime: value });
+  } else if (caps.exposureCompensation) {
+    const c = caps.exposureCompensation, old = now.exposureCompensation || 0;
+    const step = Math.max(c.step || 0, 0.5) * (factor > 1 ? 1 : -1);
+    const value = Math.min(c.max, Math.max(c.min, old + step));
+    if (value !== old) changed = await apply({ exposureCompensation: value });
+  }
+  if (changed) await sleep(700);
+  return changed;
+}
+
+async function unlock() {
+  const caps = capabilities();
+  for (const key of ["exposureMode", "whiteBalanceMode", "focusMode"])
+    if ((caps[key] || []).includes("continuous")) await apply({ [key]: "continuous" });
+  if (caps.exposureCompensation) await apply({ exposureCompensation: 0 });
+}
+
+const reply = (msg, data) => ws.send(JSON.stringify({ type: "reply", id: msg.id, ...data }));
+const command = action => ws.send(JSON.stringify({ type: "command", action }));
+
+function info() {
+  return {
+    agent: navigator.userAgent,
+    width: video.videoWidth, height: video.videoHeight,
+    settings: track.getSettings ? track.getSettings() : {},
+    capabilities: capabilities(),
+  };
+}
+
+const sendHello = () => {
+  const i = info();
+  $("details").textContent = JSON.stringify(i, null, 2);
+  ws.send(JSON.stringify({ type: "hello", info: i }));
+};
+
+function connect() {
+  if (ws) { ws.onclose = null; ws.close(); }
+  ws = new WebSocket(`wss://${location.host}/ws?role=camera&t=${encodeURIComponent(token)}`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    sendHello();
+    say("Connected.");
+    for (const id of ["aim", "framing", "scan", "stop"]) $(id).disabled = false;
+  };
+  ws.onclose = e => {
+    for (const id of ["aim", "framing", "scan", "stop"]) $(id).disabled = true;
+    if (e.code === 4000) { say("Another camera took over. Press Start camera to take it back."); return; }
+    say("Disconnected; retrying...");
+    setTimeout(connect, 2000);
+  };
+  let chain = Promise.resolve();            // one request at a time
+  ws.onmessage = e => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === "state") { if (msg.message) say(msg.message); return; }
+    chain = chain.then(async () => {
+      if (msg.type === "capture") await capture(msg);
+      else if (msg.type === "probe") await probe(msg);
+      else if (msg.type === "lock") reply(msg, { locked: await lock(), settings: track.getSettings() });
+      else if (msg.type === "expose") reply(msg, { changed: await expose(msg.factor), settings: track.getSettings() });
+      else if (msg.type === "unlock") { await unlock(); reply(msg, {}); }
+    }).catch(err => ws.send(JSON.stringify({ type: "error", id: msg.id, message: String(err) })));
+  };
+}
+
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) { /* optional */ }
+}
+
+async function startCamera() {
+  if (!navigator.mediaDevices) { say("No camera access: open this page over https."); return; }
+  const [w, h] = $("size").value.split("x").map(Number);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        ...($("device").value ? { deviceId: { exact: $("device").value } }
+                              : { facingMode: { ideal: "environment" } }),
+        width: { ideal: w }, height: { ideal: h },
+      },
+    });
+  } catch (e) { say(`Camera refused: ${e.message}`); return; }
+  track = stream.getVideoTracks()[0];
+  video.srcObject = stream;
+  await video.play();
+  while (!video.videoWidth) await sleep(100);
+  await sleep(500);                         // capabilities fill in late on some phones
+  keepAwake();
+  await listCameras();
+  setupZoom();
+  connect();
+}
+
+// Which lenses show up is up to the browser; names are only known after access.
+async function listCameras() {
+  const select = $("device"), chosen = select.value;
+  const cameras = (await navigator.mediaDevices.enumerateDevices())
+    .filter(d => d.kind === "videoinput");
+  select.length = 1;
+  cameras.forEach((d, i) => select.add(new Option(d.label || `camera ${i + 1}`, d.deviceId)));
+  select.value = chosen;
+}
+
+function setupZoom() {
+  const range = capabilities().zoom, slider = $("zoom");
+  zoom = null;
+  $("zoombox").hidden = !range;
+  if (!range) return;
+  slider.min = range.min; slider.max = range.max; slider.step = range.step || 0.1;
+  slider.value = track.getSettings().zoom || 1;
+  $("zoomvalue").textContent = `${Number(slider.value).toFixed(1)}x`;
+}
+
+$("start").onclick = startCamera;
+if (new URLSearchParams(location.search).has("autostart")) startCamera();
+$("size").onchange = $("device").onchange = () => { if (stream) startCamera(); };
+$("zoom").oninput = async () => {
+  zoom = Number($("zoom").value);
+  $("zoomvalue").textContent = `${zoom.toFixed(1)}x`;
+  await apply({ zoom });
+};
+$("framing").onclick = () => command("framing");
+$("aim").onclick = () => command("aim");
+$("scan").onclick = () => command("scan");
+$("stop").onclick = () => command("stop");
+video.onresize = () => { if (ws && ws.readyState === 1) sendHello(); };
+document.addEventListener("visibilitychange", () => { if (!document.hidden && stream) keepAwake(); });
+</script>
+</body>
+</html>

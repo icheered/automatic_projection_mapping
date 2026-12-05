@@ -73,22 +73,53 @@ We wrote our own small numpy Gray code implementation instead of depending on th
 - Dark gaps and deep shadows are unmapped, so thin outlines drawn in the gaps around
   an object can disappear. `compose` should draw on the objects themselves.
 
-## Future: split projection and capture across devices (noted, NOT to be built yet)
-The owner wants to eventually:
-- keep a Steam Deck permanently on the projector (projects patterns, plays animations,
-  generates and analyses the calibration),
-- use a phone as the camera, placed in a better (closer) spot, sending captures to the
-  Steam Deck.
+## Remote camera: host and camera on separate devices (in progress)
+The projector host (laptop now, Steam Deck later) runs `apm serve`; any device with a
+browser provides the camera. Platform-agnostic by design (owner's phone: Samsung S25 FE),
+same Wi-Fi.
 
-Keep this in mind in current work:
-- `run_scan(show, grab, proj_size)` stays the seam: a phone camera is another `grab`.
-  Network sync/latency and locking the phone's exposure/white balance/focus will matter;
-  `grab` must only return frames taken after the pattern settled.
-- Decoding, rendering and playback must not depend on a local webcam or on V4L2.
-- Playback needs only numpy/OpenCV/SDL and saved files (mapping, segments). Heavy
-  dependencies (torch, SAM) stay in the optional `segment` dependency group, so
-  segmentation can run on another machine.
-- Don't assume camera resolution or aspect ratio.
+```
+ host: SDL projector + HTTPS/WebSocket server  <->  /camera  (phone, laptop, ...)
+       decode, segmentation, playback          <->  /control (any browser)
+```
+- The host drives: show pattern, ask the camera for a frame, receive it. A remote camera
+  is just another `grab` for `run_scan`.
+- Browsers need HTTPS for camera access: self-signed certificate; random token in the URL
+  (the page controls the projector and receives photos of the room; LAN only).
+- Timing: probe the projector-to-camera delay before each scan.
+- Exposure/focus/white balance are locked where the browser supports it; elsewhere rely
+  on pattern/inverse decoding.
+- Phone must be mounted still; compare first and last white frame to detect movement.
+- Heavy work (SAM) runs once per scan, so its speed matters little outside development.
+  torch stays in the optional `segment` group.
+
+Implementation: `service.py` (unit file), `server.py` (aiohttp, certificate, token, `Hub`), `stage.py` (main-thread
+projector loop), `remote.py` (probe, exposure choice, scan), `web/camera.html`,
+`web/control.html`.
+
+Findings (laptop webcam through Chrome):
+- Locked exposure is not always better: this webcam gains up in automatic mode only, so
+  the scan measures usable pixels both ways and keeps the better one (auto: 7.5x more).
+- With room lights on, that scan mapped 11.8% of camera pixels, against 8.8% for the
+  direct `apm scan` (locked exposure) in the dark. `apm scan` could adopt the same choice.
+- Measured projector-to-browser delay 0.2 s; a scan takes about 50 s; SAM 2 on the
+  RTX 3050 about 77 s with the tiled passes.
+
+- SAM 2 without the GPU on the laptop CPU: 932 s (niced, other work running), vs about
+  77 s on the RTX 3050. Expect the Steam Deck CPU to be slower still (not measured);
+  consider fewer tiles / the tiny model, the Deck's GPU, or offloading to the laptop.
+
+Phases:
+- [x] 0. Phone camera page (S25 FE, Chrome: exposure/ISO/white balance controllable;
+      camera selector, zoom, framing check)
+- [x] 1. Remote scan from the phone: 44.6-47.9% of camera pixels mapped (portrait 1080p),
+      vs 8.8% with the laptop webcam
+- [x] 2. Control page: status, scan list, segmentation queue, effects; projector window
+      only on demand (Esc closes it, server stays); `apm service install` (systemd user
+      unit); a browser that used the control link once is paired by cookie
+- [ ] 3. Resolution independence and better segmentation with the better camera
+- [ ] 4. Steam Deck: install, measure segmentation time and playback fps, easy launch
+      (laptop stays connected until the system works)
 
 ## Known risks
 - Webcam auto exposure / white balance drifting mid-scan (must be locked).

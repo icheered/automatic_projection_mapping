@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apm control</title>
+<style>
+  body { margin: 0; background: #111; color: #eee; font: 16px system-ui, sans-serif; }
+  main { max-width: 700px; margin: auto; padding: 12px; }
+  section { border: 1px solid #333; border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
+  h2 { font-size: 15px; margin: 0 0 8px; color: #aaa; }
+  button { font: inherit; padding: 11px 14px; margin: 3px 4px 3px 0; }
+  button.on { background: #3a7; color: #fff; }
+  label { display: block; margin: 10px 0; }
+  input[type=range], progress { width: 100%; }
+  img { max-width: 100%; }
+  #message { font-weight: bold; min-height: 1.4em; }
+  .scan { border-top: 1px solid #333; padding: 8px 0; }
+  .scan.selected { border-left: 4px solid #3a7; padding-left: 8px; }
+  .small { color: #aaa; font-size: 13px; }
+  .qr { background: #fff; width: 200px; display: block; }
+  iframe { width: 100%; height: 85vh; border: 0; }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <h2>Status</h2>
+    <div id="message">Connecting...</div>
+    <div id="summary"></div>
+    <progress id="progress" hidden></progress>
+  </section>
+  <section>
+    <h2>Projector</h2>
+    <button id="display">Open full screen</button>
+    <button data-action="stop">Black</button>
+  </section>
+  <section>
+    <h2>Effects</h2>
+    <div id="effects"></div>
+    <label>Speed <input id="speed" type="range" min="0.1" max="3" step="0.1" value="1"></label>
+    <label>Brightness <input id="brightness" type="range" min="0.1" max="1" step="0.05" value="1"></label>
+  </section>
+  <section>
+    <h2>Camera and scanning</h2>
+    <button id="usecamera">Use this device as the camera</button>
+    <div id="camera"></div>
+    <button data-action="aim" data-camera>White (aim)</button>
+    <button data-action="framing" data-camera>Check framing</button>
+    <button data-action="scan" data-camera>New scan</button>
+    <p class="small">Scan again after moving the projector or things on the shelves. Moving
+      only the camera afterwards is fine. To check, play "inspect" and see whether the
+      outlines still sit on the objects.</p>
+  </section>
+  <section>
+    <h2>Scans and segmentation</h2>
+    <div id="scans"></div>
+    <img id="preview" alt="">
+  </section>
+  <section>
+    <h2>Other devices</h2>
+    <details><summary>Pair a device for full control</summary>
+      <p class="small">Scan once; afterwards that browser only needs the address. Keep this
+        code private.</p><img class="qr" id="pair" alt="pairing code"></details>
+    <details><summary>Add a camera only</summary><img class="qr" id="qr" alt="camera code"></details>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const query = "t=" + encodeURIComponent(new URLSearchParams(location.search).get("t") || "");
+$("qr").src = "/qr.png?" + query;
+$("pair").src = "/pair.png?" + query;
+// keep the secret out of the address bar; the cookie takes over
+if (location.search) history.replaceState(null, "", location.pathname);
+let ws, state = {};
+const send = data => ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: "command", ...data }));
+document.querySelectorAll("[data-action]").forEach(b => b.onclick = () => send({ action: b.dataset.action }));
+$("display").onclick = () => send({ action: "display", on: !state.display });
+for (const id of ["speed", "brightness"])
+  $(id).oninput = () => send({ action: "set", [id]: Number($(id).value) });
+$("usecamera").onclick = () => {
+  const frame = document.createElement("iframe");
+  frame.allow = "camera; screen-wake-lock";
+  frame.src = "/camera?" + query;
+  $("camera").replaceChildren(frame);
+  $("usecamera").hidden = true;
+};
+
+function element(tag, text, parent, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  if (parent) parent.append(e);
+  return e;
+}
+
+function showPreview(name) {
+  $("preview").src = `/preview/segments.png?${query}&scan=${encodeURIComponent(name)}&n=${Date.now()}`;
+}
+
+let drawnScans = "";
+function drawScans(s) {
+  const key = JSON.stringify([s.scans, s.selected]);
+  if (key === drawnScans) return;
+  drawnScans = key;
+  const list = $("scans");
+  list.replaceChildren();
+  if (!s.scans.length) element("p", "No scans yet.", list);
+  for (const scan of s.scans) {
+    const selected = scan.name === s.selected;
+    const box = element("div", "", list, "scan" + (selected ? " selected" : ""));
+    element("div", new Date(scan.taken * 1000).toLocaleString() + (selected ? "  (in use)" : ""), box);
+    const mapped = scan.mapped === undefined ? "?" : (100 * scan.mapped).toFixed(1) + "%";
+    element("div", `camera ${scan.camera || "?"}, ${mapped} mapped, ` +
+      (scan.segments ? `${scan.segments} segments, ` : "") + scan.state, box, "small");
+    if (!selected) element("button", "Use", box).onclick = () => send({ action: "select", scan: scan.name });
+    if (selected && !["segmenting", "waiting to be segmented"].includes(scan.state))
+      element("button", scan.segments ? "Segment again" : "Segment", box).onclick = () => send({ action: "segment" });
+    if (scan.segments) element("button", "Show segments", box).onclick = () => showPreview(scan.name);
+  }
+}
+
+function summary(s) {
+  const current = s.scans.find(x => x.name === s.selected);
+  const camera = s.camera ? `camera connected (${s.camera.width || "?"}x${s.camera.height || "?"})` : "no camera";
+  let next;
+  if (s.mode === "scan") next = "scan running, keep the camera still";
+  else if (!current) next = "SCAN NEEDED: connect a camera and press New scan";
+  else if (s.segmenting) next = `segmenting ${s.segmenting.scan}: ${s.segmenting.seconds} s`;
+  else if (!current.segments) next = "the scan in use needs segmentation";
+  else if (s.mode === "play") next = `playing ${s.effect}`;
+  else next = "ready: pick an effect";
+  return `Projector ${s.display ? "on" : "closed"}, ${camera}. ${next}.`;
+}
+
+function render(s) {
+  state = s;
+  if (s.message) $("message").textContent = s.message;
+  if (!s.scans) return;
+  $("summary").textContent = summary(s);
+  $("progress").hidden = !(s.progress || s.segmenting);
+  if (s.progress) { $("progress").max = s.progress.total; $("progress").value = s.progress.done; }
+  else $("progress").removeAttribute("value");
+  $("display").textContent = s.display ? "Close full screen" : "Open full screen";
+  if (!$("effects").children.length)
+    for (const name of s.effects) {
+      const b = element("button", name, $("effects"));
+      b.onclick = () => send({ action: "play", effect: name });
+    }
+  const current = s.scans.find(x => x.name === s.selected);
+  for (const b of $("effects").children) {
+    b.className = s.mode === "play" && b.textContent === s.effect ? "on" : "";
+    b.disabled = !(current && current.segments) || s.mode === "scan";
+  }
+  document.querySelectorAll("[data-camera]").forEach(b => b.disabled = !s.camera || s.mode === "scan");
+  for (const id of ["speed", "brightness"])
+    if (document.activeElement !== $(id) && s[id] !== undefined) $(id).value = s[id];
+  drawScans(s);
+}
+
+function connect() {
+  ws = new WebSocket(`wss://${location.host}/ws?role=control&${query}`);
+  ws.onmessage = e => render(JSON.parse(e.data));
+  ws.onclose = () => { $("message").textContent = "Disconnected; retrying..."; setTimeout(connect, 2000); };
+}
+connect();
+</script>
+</body>
+</html>
