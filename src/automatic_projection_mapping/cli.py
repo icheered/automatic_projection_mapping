@@ -1,11 +1,14 @@
-"""Command line: `apm scan | render | show`."""
+"""Command line: `apm scan | decode | render | show`."""
 
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 import cv2
+import numpy as np
 
+from .debug import write_debug
 from .mapping import Mapping
 from .render import render
 
@@ -16,29 +19,58 @@ def _pair(s: str) -> tuple[int, int]:
 
 
 def cmd_scan(a) -> None:
-    from .scan import OpenCVCamera, OpenCVProjector, run_scan
+    from .scan import OpenCVCamera, SDLProjector, run_scan
 
-    proj = OpenCVProjector(a.proj_size, a.proj_offset)
     cam = OpenCVCamera(a.camera, a.cam_size, a.exposure, a.settle)
+    captures = []
     try:
-        # Warm up: show white so the camera's auto-gain settles before locking.
-        import numpy as np
+        proj = SDLProjector(a.proj_size, a.display)
+        try:
+            white = np.full((a.proj_size[1], a.proj_size[0]), 255, np.uint8)
+            proj.hold(white, 1.5)
+            if a.exposure is None:
+                print("calibrating exposure...", flush=True)
+                print(f"exposure {cam.calibrate_exposure()}")
 
-        proj.show(np.full((a.proj_size[1], a.proj_size[0]), 255, np.uint8))
-        cam.grab()
-        m = run_scan(
-            proj.show,
-            cam.grab,
-            a.proj_size,
-            a.min_contrast,
-            progress=lambda i, n: print(f"\rpattern {i}/{n}", end="", flush=True),
-        )
+            def grab():
+                captures.append(cam.grab())
+                return captures[-1]
+
+            m = run_scan(
+                proj.show,
+                grab,
+                a.proj_size,
+                a.min_contrast,
+                lenient_bits=a.lenient_bits,
+                progress=lambda i, n: print(f"\rpattern {i}/{n}", end="", flush=True),
+            )
+            print()
+        finally:
+            proj.close()
     finally:
-        proj.close()
         cam.close()
+    if a.save_captures:
+        np.savez(a.save_captures, captures=np.stack(captures), proj_size=a.proj_size)
+        print(f"saved {a.save_captures}")
+    _save(m, captures, a)
+
+
+def cmd_decode(a) -> None:
+    from .scan import build_mapping
+
+    with np.load(a.captures) as f:
+        captures = list(f["captures"])
+        proj_size = tuple(int(v) for v in f["proj_size"])
+    _save(build_mapping(captures, proj_size, a.min_contrast, a.lenient_bits), captures, a)
+
+
+def _save(m: Mapping, captures: list, a) -> None:
     m.save(a.out)
-    print(f"\nsaved {a.out}: {m.valid.mean():.1%} of camera pixels mapped")
-    cv2.imwrite(a.out.rsplit(".", 1)[0] + "_reference.png", m.reference)
+    print(f"saved {a.out}: {m.valid.mean():.1%} of camera pixels mapped")
+    cv2.imwrite(str(Path(a.out).with_suffix("")) + "_reference.png", m.reference)
+    if a.debug:
+        write_debug(m, a.debug, captures)
+        print(f"debug images in {a.debug}/")
 
 
 def cmd_render(a) -> None:
@@ -52,13 +84,24 @@ def cmd_render(a) -> None:
 
 
 def cmd_show(a) -> None:
-    from .scan import OpenCVProjector
+    from .scan import SDLProjector
 
     img = cv2.imread(a.image, cv2.IMREAD_COLOR)
-    proj = OpenCVProjector((img.shape[1], img.shape[0]), a.proj_offset)
-    proj.show(img)
-    cv2.waitKey(0)
-    proj.close()
+    if img is None:
+        raise SystemExit(f"cannot read {a.image}")
+    proj = SDLProjector((img.shape[1], img.shape[0]), a.display)
+    try:
+        proj.hold(img, a.seconds)
+    finally:
+        proj.close()
+
+
+def _decode_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--out", default="mapping.npz")
+    p.add_argument("--min-contrast", type=float, default=5.0)
+    p.add_argument("--lenient-bits", type=int, default=4,
+                   help="finest bits per axis exempt from the contrast check")
+    p.add_argument("--debug", metavar="DIR", help="write debug images here")
 
 
 def main() -> None:
@@ -66,16 +109,23 @@ def main() -> None:
     sub = p.add_subparsers(required=True)
 
     s = sub.add_parser("scan", help="Gray code scan -> mapping.npz")
-    s.add_argument("--out", default="mapping.npz")
     s.add_argument("--proj-size", type=_pair, default=(1920, 1080), metavar="WxH")
-    s.add_argument("--proj-offset", type=_pair, default=(1920, 0), metavar="X,Y",
-                   help="desktop position of the projector monitor")
+    s.add_argument("--display", type=int, default=None,
+                   help="SDL display index (default: the one matching --proj-size)")
     s.add_argument("--camera", type=int, default=0)
-    s.add_argument("--cam-size", type=_pair, default=None, metavar="WxH")
-    s.add_argument("--exposure", type=float, default=None)
-    s.add_argument("--settle", type=float, default=0.15)
-    s.add_argument("--min-contrast", type=float, default=12.0)
+    s.add_argument("--cam-size", type=_pair, default=(1920, 1080), metavar="WxH")
+    s.add_argument("--exposure", type=float, default=None,
+                   help="manual exposure in 100 us units (default: calibrate)")
+    s.add_argument("--settle", type=float, default=0.3)
+    s.add_argument("--save-captures", metavar="FILE.npz",
+                   help="keep the raw captures for `apm decode`")
+    _decode_args(s)
     s.set_defaults(fn=cmd_scan)
+
+    d = sub.add_parser("decode", help="re-decode saved captures")
+    d.add_argument("captures")
+    _decode_args(d)
+    d.set_defaults(fn=cmd_decode)
 
     r = sub.add_parser("render", help="camera-space overlay -> projector image")
     r.add_argument("mapping")
@@ -85,7 +135,9 @@ def main() -> None:
 
     w = sub.add_parser("show", help="fullscreen an image on the projector")
     w.add_argument("image")
-    w.add_argument("--proj-offset", type=_pair, default=(1920, 0), metavar="X,Y")
+    w.add_argument("--display", type=int, default=None)
+    w.add_argument("--seconds", type=float, default=None,
+                   help="close after this long (default: until Esc/q)")
     w.set_defaults(fn=cmd_show)
 
     a = p.parse_args()

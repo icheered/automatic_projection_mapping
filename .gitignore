@@ -8,3 +8,8 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Scan outputs (contain photos of the room)
+*.npz
+/*.png
+*_debug/
