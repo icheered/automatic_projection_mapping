@@ -131,7 +131,7 @@ def cmd_play(a) -> None:
             t = time.monotonic() - start
             if a.seconds is not None and t >= a.seconds:
                 break
-            proj.show(effects.draw(canvas, a.effect, t, a.brightness))
+            proj.show(effects.draw(canvas, a.effect, t * a.speed, a.brightness))
             frames += 1
             time.sleep(max(0.0, frames / a.fps - (time.monotonic() - start)))
     except KeyboardInterrupt:
@@ -210,6 +210,7 @@ def main() -> None:
     y.add_argument("segments")
     y.add_argument("--display", type=int, default=None)
     y.add_argument("--fps", type=float, default=30.0)
+    y.add_argument("--speed", type=float, default=1.0, help="animation speed factor")
     y.add_argument("--seconds", type=float, default=None,
                    help="stop after this long (default: until Esc/q)")
     _effect_args(y, "party")

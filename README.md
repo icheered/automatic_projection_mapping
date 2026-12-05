@@ -19,7 +19,9 @@ uv run pytest
 Pipeline: `scan` (graycode.py, scan.py) -> `Mapping` file (mapping.py) -> `render` (render.py).
 Then `segment` (segment.py, objects via SAM 2) -> `compose` / `play` (effects.py).
 Effects: sparkle, neon, party (cycles those two), fill, rainbow, ripple, and
-inspect (solid colour per segment, for checking the segmentation).
+christmas, winter, holidays (alternates the two),
+inspect (solid colour per segment, for checking the segmentation) and tour (one
+segment at a time; `--speed 0.5` to go slower).
 `segment` needs the optional `segment` dependency group (PyTorch, ~GBs, plus a model
 download on first use); everything else runs without it.
 Scan tips: dark room, fixed camera/projector. Exposure is calibrated against projected

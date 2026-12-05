@@ -45,6 +45,7 @@ class Canvas:
     centers: np.ndarray  # (n+1, 2) segment centroids in x/y units
     center: tuple[float, float]  # middle of the content in x/y units
     swatch: np.ndarray  # (n+1,) palette index, differing between neighbours
+    top: np.ndarray  # (n+1,) highest point of each segment in y units
 
     @property
     def n(self) -> int:
@@ -101,11 +102,13 @@ def _frame(labels: np.ndarray):
         axis=1,
     ).astype(np.float32)
     center = (float((xs.max() - x0) / 2 / scale), float((ys.max() - y0) / 2 / scale))
-    return x0, y0, scale, centers, center
+    top = np.full(n + 1, ys.max(), np.int64)
+    np.minimum.at(top, lab, ys)
+    return x0, y0, scale, centers, center, ((top - y0) / scale).astype(np.float32)
 
 
 def _canvas(labels, lab_img, cam_x, cam_y, edge_img) -> Canvas:
-    x0, y0, scale, centers, center = _frame(labels)
+    x0, y0, scale, centers, center, top = _frame(labels)
     index = np.flatnonzero(lab_img)
     return Canvas(
         lab_img.shape,
@@ -117,6 +120,7 @@ def _canvas(labels, lab_img, cam_x, cam_y, edge_img) -> Canvas:
         centers,
         center,
         neighbour_colouring(labels, len(PALETTE)),
+        top,
     )
 
 
@@ -206,8 +210,114 @@ def inspect(c: Canvas, t: float) -> np.ndarray:
     return out
 
 
+def reading_order(centers: np.ndarray, row_height: float = 0.1) -> np.ndarray:
+    """Position of each label (1..n) in a shelf by shelf, left to right walk.
+    A new row starts `row_height` (x/y units) below the current row's first."""
+    labels = np.arange(1, len(centers))
+    row = np.zeros(len(centers), int)
+    current, top = 0, None
+    for i in labels[np.argsort(centers[1:, 1])]:
+        if top is None or centers[i, 1] - top > row_height:
+            current, top = current + 1, centers[i, 1]
+        row[i] = current
+    walk = labels[np.lexsort((centers[1:, 0], row[1:]))]
+    rank = np.full(len(centers), -1)
+    rank[walk] = np.arange(len(walk))
+    return rank
+
+
+def tour(c: Canvas, t: float, step: float = 0.6) -> np.ndarray:
+    """One segment at a time, shelf by shelf, over faint outlines of the rest."""
+    now = int(t / step) % max(c.n, 1)
+    current = reading_order(c.centers)[c.label] == now
+    out = np.zeros((len(c.label), 3), np.float32)
+    out[c.edge < 1.0] = 0.12
+    out[current] = PALETTE[c.swatch[c.label[current]]]
+    out[current & (c.edge < 1.0)] = 1.0
+    return out
+
+
+def _hash(a: np.ndarray, b: np.ndarray, salt: float = 0.0) -> np.ndarray:
+    """Repeatable pseudo random 0..1 per pair of (integer valued) floats."""
+    v = np.sin(a * 12.9898 + b * 78.233 + salt * 37.719) * 43758.5453
+    return (v - np.floor(v)).astype(np.float32)
+
+
+# BGR
+BAUBLES = np.array([(0.05, 0.0, 1.0), (0.1, 0.85, 0.0), (0.0, 0.65, 1.0)], np.float32)
+BULBS = np.array(
+    [(0, 0.05, 1), (0.1, 1, 0.1), (0, 0.7, 1), (1, 0.3, 0.05)], np.float32
+)
+
+
+def christmas(c: Canvas, t: float) -> np.ndarray:
+    """Objects in red, green and gold (some candy striped) that flare up now and
+    then, wrapped in chasing fairy lights."""
+    lab = c.label
+    kind = c.swatch[lab] % 3
+    phase = t * (0.2 + 0.3 * _random(c, 11)) + _random(c, 12)
+    flare = np.exp(-5.0 * (phase % 1.0))[lab]
+    out = BAUBLES[kind] * (0.35 + 0.65 * flare)[:, None]
+    # candy canes: moving diagonal stripes on a changing selection of objects
+    pick = _hash(lab.astype(np.float32), np.float32(np.floor(t / 4.0)), 1.0) > 0.82
+    red = ((c.x + c.y) * 45.0 - t * 2.0) % 1.0 < 0.5
+    stripes = np.where(red[:, None], BAUBLES[0], np.float32(1.0))
+    out = np.where(pick[:, None], stripes * 0.85, out)
+    # fairy lights: round bulbs on a grid, kept where they cross an outline
+    rim = c.edge < 4.0
+    u, v = c.x[rim] * 62.0, c.y[rim] * 62.0
+    iu, iv = np.floor(u), np.floor(v)
+    r = np.hypot(u - iu - 0.5, v - iv - 0.5)
+    glow = np.clip((0.48 - r) / 0.18, 0.0, 1.0)
+    colour = BULBS[((_hash(iu, iv, 2.0) * 4 + np.floor(t * 1.5)) % 4).astype(np.int64)]
+    twinkle = 0.65 + 0.35 * np.sin(t * 5.0 + 6.28 * _hash(iu, iv, 3.0))
+    bulbs = colour * (glow * twinkle)[:, None].astype(np.float32)
+    # the object's colour stays visible, dimmed, between the bulbs
+    out[rim] = np.maximum(out[rim] * 0.35, bulbs)
+    return out
+
+
+def _snowflakes(c: Canvas, t: float, cells: float, fall: float, salt: float):
+    """One layer of falling, swaying flakes: 0..1 per pixel."""
+    u = c.x * cells + 0.35 * np.sin(t * 0.9 + c.y * 9.0 + salt)
+    v = (c.y - t * fall) * cells
+    iu, iv = np.floor(u), np.floor(v)
+    du = u - iu - (0.25 + 0.5 * _hash(iu, iv, salt))
+    dv = v - iv - (0.25 + 0.5 * _hash(iu, iv, salt + 1.0))
+    present = _hash(iu, iv, salt + 2.0) < 0.55
+    return present * np.clip((0.17 - np.hypot(du, dv)) / 0.07, 0.0, 1.0)
+
+
+def winter(c: Canvas, t: float) -> np.ndarray:
+    """Icy objects under a drifting aurora, with frost outlines, snow caps and
+    falling snow."""
+    lab = c.label
+    wave = np.sin(c.centers[:, 0] * 7.0 - t * 0.5 + 2.0 * np.sin(t * 0.23))
+    hue = (0.55 + 0.17 * wave + 0.04 * _random(c, 21)).astype(np.float32)
+    level = (0.2 + 0.25 * (0.5 + 0.5 * np.sin(t * 0.8 + 6.28 * _random(c, 22))))
+    out = (hsv(hue, 0.9) * level[:, None].astype(np.float32))[lab]
+    frost = np.array((1.0, 0.85, 0.55), np.float32)
+    out += frost * (0.75 * np.exp(-c.edge / 2.0))[:, None]
+    # snow lying on top of things, with an uneven lower side
+    depth = 0.007 + 0.004 * np.sin(c.x * 260.0) + 0.003 * np.sin(c.x * 97.0 + 1.0)
+    out[c.y - c.top[lab] < depth] = (1.0, 0.97, 0.92)
+    snow = _snowflakes(c, t, 22.0, 0.07, 3.0)
+    snow = np.maximum(snow, 0.7 * _snowflakes(c, t, 37.0, 0.045, 8.0))
+    out += snow[:, None].astype(np.float32)
+    return np.minimum(out, 1.0)
+
+
+def holidays(c: Canvas, t: float, hold: float = 45.0, fade: float = 3.0) -> np.ndarray:
+    """Alternate between christmas and winter."""
+    return _cycle(c, t, ("christmas", "winter"), hold, fade)
+
+
 EFFECTS: dict[str, Callable[[Canvas, float], np.ndarray]] = {
+    "christmas": christmas,
+    "winter": winter,
+    "holidays": holidays,
     "inspect": inspect,
+    "tour": tour,
     "fill": fill,
     "rainbow": rainbow,
     "ripple": ripple,
@@ -217,15 +327,22 @@ EFFECTS: dict[str, Callable[[Canvas, float], np.ndarray]] = {
 PARTY = ("sparkle", "neon")
 
 
-def party(c: Canvas, t: float, hold: float = 20.0, fade: float = 2.0) -> np.ndarray:
-    """Cycle through the animated effects with a crossfade."""
+def _cycle(
+    c: Canvas, t: float, names: tuple[str, ...], hold: float, fade: float
+) -> np.ndarray:
+    """Cycle through the named effects with a crossfade."""
     i, into = divmod(t, hold)
-    out = EFFECTS[PARTY[int(i) % len(PARTY)]](c, t)
+    out = EFFECTS[names[int(i) % len(names)]](c, t)
     left = hold - into
     if left < fade:
         mix = 1.0 - left / fade
-        out = out * (1 - mix) + EFFECTS[PARTY[(int(i) + 1) % len(PARTY)]](c, t) * mix
+        out = out * (1 - mix) + EFFECTS[names[(int(i) + 1) % len(names)]](c, t) * mix
     return out
+
+
+def party(c: Canvas, t: float, hold: float = 20.0, fade: float = 2.0) -> np.ndarray:
+    """Cycle through the favourite animations."""
+    return _cycle(c, t, PARTY, hold, fade)
 
 
 EFFECTS["party"] = party

@@ -58,6 +58,19 @@ def test_neighbouring_segments_get_different_colours():
     assert all(swatch[i] != swatch[i + 1] for i in range(1, 8))
 
 
+def test_tour_visits_shelves_left_to_right_one_at_a_time():
+    lab = np.zeros((100, 120), np.int32)
+    lab[60:80, 10:30] = 1  # lower shelf
+    lab[10:30, 80:100] = 2  # upper right
+    lab[14:30, 10:30] = 3  # upper left, centre slightly lower
+    c = effects.camera_canvas(lab)
+    assert list(effects.reading_order(c.centers)[1:]) == [2, 1, 0]
+    for step, label in enumerate((3, 2, 1)):
+        img = effects.draw(c, "tour", step * 0.6 + 0.1)
+        bright = np.unique(lab[img.max(axis=2) > 200])
+        assert list(bright) == [label]
+
+
 def test_projector_canvas_follows_mapping():
     # projector is the camera at twice the resolution
     ys, xs = np.mgrid[0:100, 0:120].astype(np.float32)
