@@ -43,19 +43,22 @@ We wrote our own small numpy Gray code implementation instead of depending on th
    `invert()` -> `InverseMap.warp()`. Done, tested.
 4. `render.py`: `render(overlay, inv)`. Done, tested in simulation.
 5. `cli.py`: `apm scan | decode | render | show`. See README for usage.
-6. **`compose` (NOT STARTED):** take `mapping_reference.png` (white-light camera image),
-   segment it (SAM / SAM 2 via `segment-anything` or `ultralytics`; optionally Depth Anything),
-   generate a static overlay image in camera space (e.g. per-object colour fills, edge glow),
-   save as a file for `apm render`. Later: animations (shader-like effects per segment,
-   precomputed or per-frame remap, fullscreen playback loop).
+6. `segment.py`: SAM 2.1 small (HF `transformers`) on the brightened reference photo,
+   one pass over the lit area plus overlapping 3x2 tiles (small objects are missed
+   otherwise), masks merged into a label image (`segments.npz`). 122 segments on the
+   first scan; the three small frames on the bottom row are still missed.
+7. `effects.py`: per-segment effects on a `Canvas` (precomputed per-pixel features), in
+   camera space (`apm compose`) or projector space (`apm play`, no per-frame warp),
+   threaded; 30 fps at 1080p on the laptop.
 
 ## Status
 - [x] Gray code gen/decode, mapping file, inversion, render, CLI, simulated tests (6 pass)
 - [x] Pushed to `origin/main` (git@github.com:icheered/automatic_projection_mapping.git)
 - [x] First hardware scan and projected-outline check: edges land within a few camera px
 - [ ] Rescan with the laptop closer (needs a longer HDMI cable)
-- [ ] `compose` module (segmentation + overlay)
-- [ ] Animation playback
+- [x] Segmentation (`apm segment`), effects (`apm compose`), playback (`apm play`)
+- [ ] Tune effects by eye (brightness on dark objects, speeds, new effects)
+- [ ] Check playback frame rate on the Steam Deck
 - [ ] Stretch: radiometric compensation (boost light on dark objects), live re-scan,
       depth-aware effects
 
@@ -69,6 +72,23 @@ We wrote our own small numpy Gray code implementation instead of depending on th
 - Bookcases fill only ~38% of the camera width; moving closer should help most.
 - Dark gaps and deep shadows are unmapped, so thin outlines drawn in the gaps around
   an object can disappear. `compose` should draw on the objects themselves.
+
+## Future: split projection and capture across devices (noted, NOT to be built yet)
+The owner wants to eventually:
+- keep a Steam Deck permanently on the projector (projects patterns, plays animations,
+  generates and analyses the calibration),
+- use a phone as the camera, placed in a better (closer) spot, sending captures to the
+  Steam Deck.
+
+Keep this in mind in current work:
+- `run_scan(show, grab, proj_size)` stays the seam: a phone camera is another `grab`.
+  Network sync/latency and locking the phone's exposure/white balance/focus will matter;
+  `grab` must only return frames taken after the pattern settled.
+- Decoding, rendering and playback must not depend on a local webcam or on V4L2.
+- Playback needs only numpy/OpenCV/SDL and saved files (mapping, segments). Heavy
+  dependencies (torch, SAM) stay in the optional `segment` dependency group, so
+  segmentation can run on another machine.
+- Don't assume camera resolution or aspect ratio.
 
 ## Known risks
 - Webcam auto exposure / white balance drifting mid-scan (must be locked).

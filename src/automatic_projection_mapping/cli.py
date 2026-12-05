@@ -1,13 +1,15 @@
-"""Command line: `apm scan | decode | render | show`."""
+"""Command line: `apm scan | decode | render | show | segment | compose | play`."""
 
 from __future__ import annotations
 
 import argparse
+import time
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from . import effects, segment
 from .debug import write_debug
 from .mapping import Mapping
 from .render import render
@@ -96,6 +98,55 @@ def cmd_show(a) -> None:
         proj.close()
 
 
+def _write(path: str, img) -> None:
+    if not cv2.imwrite(path, img):
+        raise SystemExit(f"cannot write {path}")
+
+
+def cmd_segment(a) -> None:
+    m = Mapping.load(a.mapping)
+    labels = segment.segment(m, a.model, min_area=a.min_area)
+    segment.save_labels(a.out, labels)
+    preview = str(Path(a.out).with_suffix("")) + "_preview.png"
+    _write(preview, segment.preview(m, labels))
+    print(f"saved {a.out}: {labels.max()} segments (see {preview})")
+
+
+def cmd_compose(a) -> None:
+    canvas = effects.camera_canvas(segment.load_labels(a.segments))
+    _write(a.out, effects.draw(canvas, a.effect, a.time, a.brightness))
+    print(f"saved {a.out} (camera space; project with `apm render` + `apm show`)")
+
+
+def cmd_play(a) -> None:
+    from .scan import SDLProjector
+
+    m = Mapping.load(a.mapping)
+    canvas = effects.projector_canvas(segment.load_labels(a.segments), m.invert())
+    proj = SDLProjector(m.proj_size, a.display)
+    frames = 0
+    start = time.monotonic()
+    try:
+        while True:
+            t = time.monotonic() - start
+            if a.seconds is not None and t >= a.seconds:
+                break
+            proj.show(effects.draw(canvas, a.effect, t, a.brightness))
+            frames += 1
+            time.sleep(max(0.0, frames / a.fps - (time.monotonic() - start)))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        elapsed = time.monotonic() - start
+        proj.close()
+    print(f"{frames} frames, {frames / max(elapsed, 1e-6):.1f} fps")
+
+
+def _effect_args(p: argparse.ArgumentParser, default: str) -> None:
+    p.add_argument("--effect", choices=sorted(effects.EFFECTS), default=default)
+    p.add_argument("--brightness", type=float, default=1.0)
+
+
 def _decode_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--out", default="mapping.npz")
     p.add_argument("--min-contrast", type=float, default=5.0)
@@ -139,6 +190,30 @@ def main() -> None:
     w.add_argument("--seconds", type=float, default=None,
                    help="close after this long (default: until Esc/q)")
     w.set_defaults(fn=cmd_show)
+
+    g = sub.add_parser("segment", help="find objects in the scan (SAM 2)")
+    g.add_argument("mapping")
+    g.add_argument("--out", default="segments.npz")
+    g.add_argument("--model", default=segment.DEFAULT_MODEL)
+    g.add_argument("--min-area", type=int, default=150, help="camera pixels")
+    g.set_defaults(fn=cmd_segment)
+
+    c = sub.add_parser("compose", help="still camera-space overlay from segments")
+    c.add_argument("segments")
+    c.add_argument("--out", default="overlay.png")
+    c.add_argument("--time", type=float, default=0.0)
+    _effect_args(c, "fill")
+    c.set_defaults(fn=cmd_compose)
+
+    y = sub.add_parser("play", help="animate the segments on the projector")
+    y.add_argument("mapping")
+    y.add_argument("segments")
+    y.add_argument("--display", type=int, default=None)
+    y.add_argument("--fps", type=float, default=30.0)
+    y.add_argument("--seconds", type=float, default=None,
+                   help="stop after this long (default: until Esc/q)")
+    _effect_args(y, "party")
+    y.set_defaults(fn=cmd_play)
 
     a = p.parse_args()
     a.fn(a)

@@ -10,11 +10,18 @@ uv run apm scan --debug scan_debug --save-captures captures.npz  # -> mapping.np
 uv run apm decode captures.npz --min-contrast 8 --debug scan_debug  # re-decode offline
 uv run apm render mapping.npz overlay.png --out projector.png # overlay is in camera space
 uv run apm show projector.png                                # Esc/q to close
+uv run --group segment apm segment mapping.npz               # -> segments.npz + preview (SAM 2)
+uv run apm compose segments.npz --effect fill                # still, camera space -> overlay.png
+uv run apm play mapping.npz segments.npz --effect party      # animate; Esc/q to stop
 uv run pytest
 ```
 
 Pipeline: `scan` (graycode.py, scan.py) -> `Mapping` file (mapping.py) -> `render` (render.py).
-Segmentation / overlay generation (`compose`) is not implemented yet.
+Then `segment` (segment.py, objects via SAM 2) -> `compose` / `play` (effects.py).
+Effects: sparkle, neon, party (cycles those two), fill, rainbow, ripple, and
+inspect (solid colour per segment, for checking the segmentation).
+`segment` needs the optional `segment` dependency group (PyTorch, ~GBs, plus a model
+download on first use); everything else runs without it.
 Scan tips: dark room, fixed camera/projector. Exposure is calibrated against projected
 white unless `--exposure` is given. The projector display is picked by resolution
 (`--proj-size`); override with `--display N`.
