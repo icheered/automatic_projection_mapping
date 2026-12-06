@@ -186,6 +186,7 @@ class Stage:
             effect=self.effect, effects=sorted(effects.EFFECTS),
             lasers=lasers.NAMES, laser=self.laser, beam=self.beam,
             look=self.look, look_range=lasers.LOOK,
+            neon=effects.NEON_NOW, neon_range=effects.NEON,
             speed=self.speed, brightness=self.brightness,
             selected=self.scan_name(self.folder) if self.folder else None,
             scans=[self._describe(f) for f in self.scan_folders()],
@@ -253,6 +254,9 @@ class Stage:
             for key, (low, high, _) in lasers.LOOK.items():
                 if key in command:
                     self.look[key] = float(np.clip(command[key], low, high))
+            for key, (low, high, _, _) in effects.NEON.items():
+                if key in command:
+                    effects.NEON_NOW[key] = float(np.clip(command[key], low, high))
             self.speed = float(np.clip(command.get("speed", self.speed), 0.05, 5))
             self.brightness = float(
                 np.clip(command.get("brightness", self.brightness), 0.0, 1.0))

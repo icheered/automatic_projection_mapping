@@ -253,14 +253,32 @@ def sparkle(c: Canvas, t: float) -> np.ndarray:
     return _paint(hsv(hue, 0.85, 0.05 + 0.95 * flash), c, np.ones_like(c.x))
 
 
-def _accents(c: Canvas, t: float, every: float = 0.9, lasts: float = 4.5):
-    """How strongly each segment is being singled out (n+1,), 0..1. A new one is
-    picked every `every` seconds, preferably something shaped like a book."""
+# Neon controls: name -> (low, high, default, label). Changed live by the stage.
+NEON = {
+    "base": (0.0, 1.0, 0.42, "Standard brightness"),
+    "spot": (0.0, 1.5, 1.0, "Spotlight brightness"),
+    "spot_speed": (0.0, 4.0, 1.0, "Spotlight speed"),
+    "spot_size": (0.08, 0.6, 0.21, "Spotlight size"),
+    "highlight": (0.0, 1.5, 1.0, "Highlight brightness"),
+    "highlights": (0, 12, 5, "Highlights at a time"),
+    "highlight_time": (1.0, 15.0, 4.5, "Highlight duration (s)"),
+}
+NEON_NOW = {k: v[2] for k, v in NEON.items()}
+
+
+def _accents(c: Canvas, t: float, count: float = 5.0, lasts: float = 4.5):
+    """How strongly each segment is being singled out (n+1,), 0..1. About `count`
+    are lit at once, each for `lasts` seconds, preferably something shaped like a book."""
+    every = lasts / max(count, 0.1)
     width, height = c.extent[:, 0], c.extent[:, 1]
-    books = np.flatnonzero((height > 1.6 * width) & (height < 0.35))
+    # book-sized and not a flat board: spines as well as covers facing front
+    books = np.flatnonzero((height < 0.35) & (width < 0.25) & (height > 0.45 * width)
+                           & (np.maximum(width, height) > 0.06))
     if len(books) < 8:
         books = np.arange(1, c.n + 1)
     out = np.zeros(c.n + 1, np.float32)
+    if count < 0.5:
+        return out
     for slot in range(int(np.floor((t - lasts) / every)), int(np.floor(t / every)) + 1):
         age = (t - slot * every) / lasts
         if 0.0 < age < 1.0:
@@ -269,38 +287,41 @@ def _accents(c: Canvas, t: float, every: float = 0.9, lasts: float = 4.5):
     return out
 
 
-def _beam(c: Canvas, t: float) -> tuple[float, float]:
+def _beam(c: Canvas, t: float, speed: float = 1.0) -> tuple[float, float]:
     """Where the middle of the wandering flashlight points. The two periods do
     not divide, so the path keeps changing."""
     cx, cy = c.center
+    t = t * speed
     return (cx * (1.0 + 0.85 * np.sin(0.23 * t)),
             cy * (1.0 + 0.7 * np.sin(0.37 * t + 1.0)))
 
 
-def neon(c: Canvas, t: float, dim: float = 0.42) -> np.ndarray:
+def neon(c: Canvas, t: float) -> np.ndarray:
     """Glowing outlines that slowly change colour, brightened by a flashlight
     wandering over the shelves; now and then a book wakes up in a smoky shimmer
     at full brightness. Fades out towards the bottom of the scene."""
+    o = NEON_NOW
+    dim, gain = o["base"], o["highlight"]
     colors = hsv(_random(c, 6) + 0.025 * t)
     rim = _glow(c, 3.0)
-    accent = _accents(c, t).take(c.label)
-    bx, by = _beam(c, t)
-    away = ((c.x - bx) ** 2 + (c.y - by) ** 2) / 0.21**2
-    beam = np.exp(-away * np.sqrt(away))  # broad middle, soft border
-    level = rim * (dim + (1.0 - dim) * np.maximum(beam, accent))
+    accent = _accents(c, t, o["highlights"], o["highlight_time"]).take(c.label)
+    bx, by = _beam(c, t, o["spot_speed"])
+    away = ((c.x - bx) ** 2 + (c.y - by) ** 2) / o["spot_size"] ** 2
+    beam = o["spot"] * np.exp(-away * np.sqrt(away))  # broad middle, soft border
+    level = rim * (dim + (1.0 - dim) * np.maximum(beam, accent * gain))
     lit = np.flatnonzero(accent)
     x, y = c.x[lit], c.y[lit]
     # slow bands of light drifting up through the accented objects
     wave = np.sin(y * 75.0 + 2.2 * t + 2.0 * np.sin(x * 55.0 - 0.9 * t))
     smoke = 0.5 + 0.5 * wave * np.sin(x * 130.0 + y * 30.0 + 1.3 * t)
-    level[lit] += accent[lit] * (0.15 + 0.75 * smoke)
+    level[lit] += gain * accent[lit] * (0.15 + 0.75 * smoke)
     fade = np.clip(c.rise / 0.07, 0.0, 1.0)
     fade *= fade * (3.0 - 2.0 * fade)
     fade += accent * (np.sqrt(fade) - fade)  # accented objects resist a little
     out = colors.take(c.label, axis=0)
     out *= np.minimum(level * fade, 1.0)[:, None]
     # what stands out against the rest: pale wisps and a whiter outline
-    white = accent[lit] * fade[lit] * np.minimum(0.5 * smoke**2 + 0.35 * rim[lit], 1.0)
+    white = gain * accent[lit] * fade[lit] * np.minimum(0.5 * smoke**2 + 0.35 * rim[lit], 1.0)
     out[lit] += (1.0 - out[lit]) * white[:, None]
     return out
 
