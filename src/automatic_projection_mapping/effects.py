@@ -8,6 +8,8 @@ describe camera pixels (previews, `apm render` input) or projector pixels
 
 from __future__ import annotations
 
+import functools
+import inspect as _inspect
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +19,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from .audio import BANDS, Signals
 from .mapping import InverseMap
 
 
@@ -49,6 +52,7 @@ class Canvas:
     top: np.ndarray  # (n+1,) highest point of each segment in y units
     extent: np.ndarray  # (n+1, 2) width and height of each segment in x/y units
     rise: np.ndarray  # height above the bottom of the scene in y units
+    box: np.ndarray  # (n+1, 4) x0, y0, x1, y1 of each segment in x/y units (y down)
 
     @property
     def n(self) -> int:
@@ -144,11 +148,14 @@ def _frame(labels: np.ndarray, down: tuple[float, float]):
         np.maximum.at(high[:, axis], lab, values)
     extent = (np.maximum(high - low, 0) / scale).astype(np.float32)
     top = ((top - y0) / scale).astype(np.float32)
-    return x0, y0, scale, centers, center, top, extent
+    low, high = np.nan_to_num(low, posinf=0, neginf=0), np.nan_to_num(high, posinf=0, neginf=0)
+    origin = np.array([x0, y0])
+    box = np.concatenate([(low - origin) / scale, (high - origin) / scale], axis=1)
+    return x0, y0, scale, centers, center, top, extent, box.astype(np.float32)
 
 
 def _canvas(labels, lab_img, cam_x, cam_y, edge_img, down) -> Canvas:
-    x0, y0, scale, centers, center, top, extent = _frame(labels, down)
+    x0, y0, scale, centers, center, top, extent, box = _frame(labels, down)
     cam_x, cam_y = _rotate(cam_x, cam_y, down)
     index = np.flatnonzero(lab_img)
     to_reference = REFERENCE_WIDTH / scale
@@ -166,6 +173,7 @@ def _canvas(labels, lab_img, cam_x, cam_y, edge_img, down) -> Canvas:
         top,
         extent,
         2.0 * center[1] - y,
+        box,
     )
 
 
@@ -569,15 +577,16 @@ PARTY = ("sparkle", "neon")
 
 
 def _cycle(
-    c: Canvas, t: float, names: tuple[str, ...], hold: float, fade: float
+    c: Canvas, t: float, names: tuple[str, ...], hold: float, fade: float,
+    signals: Signals | None = None,
 ) -> np.ndarray:
     """Cycle through the named effects with a crossfade."""
     i, into = divmod(t, hold)
-    out = EFFECTS[names[int(i) % len(names)]](c, t)
+    out = _call(names[int(i) % len(names)], c, t, signals)
     left = hold - into
     if left < fade:
         mix = 1.0 - left / fade
-        out = out * (1 - mix) + EFFECTS[names[(int(i) + 1) % len(names)]](c, t) * mix
+        out = out * (1 - mix) + _call(names[(int(i) + 1) % len(names)], c, t, signals) * mix
     return out
 
 
@@ -587,6 +596,168 @@ def party(c: Canvas, t: float, hold: float = 20.0, fade: float = 2.0) -> np.ndar
 
 
 EFFECTS["party"] = party
+
+
+# Music ---------------------------------------------------------------------
+#
+# Effects that take a `signals` argument (see audio.py) react to music; with
+# none given they see silence. Anything needing history lives in the analyzer.
+
+
+@functools.cache
+def uses_signals(name: str) -> bool:
+    """Whether the named effect listens to music."""
+    return "signals" in _inspect.signature(EFFECTS[name]).parameters
+
+
+def _call(name: str, c: Canvas, t: float, signals: Signals | None) -> np.ndarray:
+    if uses_signals(name):
+        return EFFECTS[name](c, t, signals=signals or Signals.silent())
+    return EFFECTS[name](c, t)
+
+
+@dataclass
+class Bars:
+    """The scene as a row of level meters. Segments that are stacked on each
+    other with similar widths (a pile of books) form one bar; anything else
+    is a bar of its own."""
+
+    position: np.ndarray  # (n+1,) 0 left .. 1 right, of the bar a segment is in
+    bottom: np.ndarray  # (n+1,) lowest y of its bar (y points down)
+    height: np.ndarray  # (n+1,) height of its bar
+    stacked: np.ndarray  # (n+1,) bool: bar made of several segments, lit one by one
+    low: np.ndarray  # (n+1,) where in the bar the segment starts, 0..1
+    span: np.ndarray  # (n+1,) how much of the bar it covers
+    weight: np.ndarray  # (n+1,) 1 for book-sized things, less for doors and panels
+
+
+def find_bars(box: np.ndarray, min_stack: int = 3) -> Bars:
+    x0, y0, x1, y1 = box.T
+    n = len(x0)
+    w, h = x1 - x0, y1 - y0
+    real = w > 0
+    narrow = np.minimum(w[:, None], w[None, :])
+    similar = narrow > 0.5 * np.maximum(w[:, None], w[None, :])
+    overlap = np.minimum(x1[:, None], x1[None, :]) - np.maximum(x0[:, None], x0[None, :])
+    gap = np.maximum(y0[:, None], y0[None, :]) - np.minimum(y1[:, None], y1[None, :])
+    reach = np.maximum(0.5 * np.minimum(h[:, None], h[None, :]), 0.012)
+    joined = similar & (overlap > 0.6 * narrow) & (gap < reach) & real[:, None] & real[None, :]
+
+    parent = np.arange(n)
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, j in np.argwhere(np.triu(joined, 1)):
+        parent[root(i)] = root(j)
+    group = np.array([root(i) for i in range(n)])
+
+    bottom, top = np.zeros(n), np.zeros(n)
+    count, centre = np.zeros(n, int), np.zeros(n)
+    for g in np.unique(group[real]):
+        members = (group == g) & real
+        bottom[members], top[members] = y1[members].max(), y0[members].min()
+        count[members] = members.sum()
+        centre[members] = (x0[members].min() + x1[members].max()) / 2
+    height = np.maximum(bottom - top, 1e-6)
+    left, right = (x0[real].min(), x1[real].max()) if real.any() else (0.0, 1.0)
+    return Bars(
+        position=np.clip((centre - left) / max(right - left, 1e-6), 0, 1).astype(np.float32),
+        bottom=bottom.astype(np.float32), height=height.astype(np.float32),
+        stacked=count >= min_stack,
+        low=np.clip((bottom - y1) / height, 0, 1).astype(np.float32),
+        span=np.clip(h / height, 0, 1).astype(np.float32),
+        weight=np.clip(1.2 - 6.0 * w, 0.35, 1.0).astype(np.float32),
+    )
+
+
+_bars: tuple[np.ndarray, Bars] | None = None
+_bars_lock = threading.Lock()
+
+
+def _bars_of(c: Canvas) -> Bars:
+    """`find_bars` for this canvas, computed once (canvas chunks share `box`)."""
+    global _bars
+    with _bars_lock:
+        if _bars is None or _bars[0] is not c.box:
+            _bars = (c.box, find_bars(c.box))
+        return _bars[1]
+
+
+def equalizer(c: Canvas, t: float, signals: Signals) -> np.ndarray:
+    """Level meters: the spectrum runs left to right over the scene (bass on the
+    left), every pile of books is a bar that fills book by book from the bottom,
+    single objects fill from their own bottom. Peaks hang as white caps."""
+    s, bars = signals, _bars_of(c)
+    at = np.linspace(0.0, 1.0, BANDS)
+    level = np.interp(bars.position, at, s.bands)
+    peak = np.interp(bars.position, at, s.peaks)
+    hue = (0.78 * bars.position + 0.02 * t) % 1.0
+    colors = hsv(hue)
+
+    lab = c.label
+    stacked = bars.stacked[lab]
+    pos = np.where(stacked, bars.low[lab], (bars.bottom[lab] - c.y) / bars.height[lab])
+    soft = np.where(stacked, np.maximum(0.8 * bars.span[lab], 0.05), 0.05)
+    lit = np.clip((level[lab] - pos) / soft, 0.0, 1.0)
+    cap = np.clip(1.0 - np.abs(pos + 0.5 * soft - peak[lab]) / (0.7 * soft), 0.0, 1.0)
+    cap *= peak[lab] > level[lab] + 0.02
+
+    base = 0.05 + 0.15 * s.bass  # the bars never go fully dark; the bass thumps
+    shape = (0.6 + 0.4 * _glow(c, 6.0)) * bars.weight[lab]  # big panels stay calmer
+    out = colors[lab] * (base + (1.0 - base) * lit * shape)[:, None]
+    out += (1.0 - out) * (0.85 * cap)[:, None]
+    return np.minimum(out, 1.0)
+
+
+def pulse(c: Canvas, t: float, signals: Signals) -> np.ndarray:
+    """Locked to the beat, not the volume: on every beat a ring of light leaves
+    an object and sweeps the scene, in the colour of the harmony of the music.
+    Every fourth beat sends a bigger, whiter one."""
+    s = signals
+    colour_of = _random(c, 8)[c.label] * 0.12
+    out = np.zeros((len(c.label), 3), np.float32)
+    for back in range(3):  # this beat's ring and the two before it, still fading
+        number = s.beat_count - back
+        age = s.phase + back
+        big = number % 4 == 0
+        ox, oy = c.centers[np.random.default_rng(number + 5000).integers(1, c.n + 1)]
+        d = np.hypot(c.x - ox, c.y - oy)
+        radius = age * (0.7 if big else 0.45)
+        fade = (1.0 - age / 3.0) ** 2
+        ring = np.exp(-(((d - radius) / (0.05 if big else 0.035)) ** 2))
+        wash = (d < radius) * 0.4  # what the ring has passed is still lit
+        hue = s.tonal_hue + 0.1 * back + colour_of
+        sat = 0.55 if big else 0.9
+        out += hsv(hue, sat) * (fade * (1.3 * ring + wash))[:, None]
+    out *= (0.55 + 0.45 * _glow(c, 8.0))[:, None]
+    out += hsv(s.tonal_hue + colour_of, 0.8) * (0.06 * _glow(c))[:, None]  # idle glow
+    return np.minimum(out, 1.0)
+
+
+def melody(c: Canvas, t: float, signals: Signals) -> np.ndarray:
+    """A note field: the pitch classes sounding right now light objects in their
+    own column (C on the left to B on the right), at the height of the melody,
+    so a tune climbs and falls over the shelves. Related notes share colours."""
+    s = signals
+    width = 2.0 * c.center[0]
+    columns = (np.arange(12) + 0.5) / 12.0 * width
+    near = np.exp(-(((c.centers[:, 0:1] - columns[None, :]) / (0.7 * width / 12)) ** 2))
+    note_hue = ((np.arange(12) * 7) % 12) / 12.0
+    seg = (near * (s.chroma**2)[None, :]) @ hsv(note_hue)  # (n+1, 3)
+    seg = np.minimum(seg * 2.5, 1.0)
+    target = 2.0 * c.center[1] * (1.0 - s.pitch_height)
+    band = np.exp(-(((c.y - target) / 0.16) ** 2))
+    seg_band = np.exp(-(((c.centers[:, 1] - target) / 0.14) ** 2))
+    shape = 0.2 + 0.8 * (0.6 * seg_band[c.label] + 0.4 * band)
+    out = seg[c.label] * (shape * (0.4 + 0.6 * _glow(c, 8.0)))[:, None]
+    return np.minimum(out + 0.03 * hsv(s.tonal_hue) * _glow(c)[:, None], 1.0)
+
+
+EFFECTS.update({"equalizer": equalizer, "pulse": pulse, "melody": melody})
 
 
 _WORKERS = min(8, os.cpu_count() or 1)
@@ -603,12 +774,14 @@ def _chunks(c: Canvas, count: int) -> list[Canvas]:
     ]
 
 
-def draw(c: Canvas, effect: str, t: float = 0.0, brightness: float = 1.0) -> np.ndarray:
-    """A uint8 BGR image of the canvas' size; black outside the segments."""
+def draw(c: Canvas, effect: str, t: float = 0.0, brightness: float = 1.0,
+         signals: Signals | None = None) -> np.ndarray:
+    """A uint8 BGR image of the canvas' size; black outside the segments.
+    `signals` is the music, for effects that listen (see `uses_signals`)."""
     out = np.zeros((c.shape[0] * c.shape[1], 3), np.uint8)
 
     def work(part: Canvas) -> None:
-        colors = EFFECTS[effect](part, t) * (255.0 * brightness)
+        colors = _call(effect, part, t, signals) * (255.0 * brightness)
         out[part.index] = np.clip(colors, 0, 255).astype(np.uint8)
 
     list(_POOL.map(work, _chunks(c, _WORKERS)))

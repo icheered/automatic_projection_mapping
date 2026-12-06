@@ -43,6 +43,11 @@ Pipeline: `scan` (graycode.py, scan.py) -> `Mapping` file (mapping.py) -> `rende
 Then `segment` (segment.py, objects via SAM 2) -> `compose` / `play` (effects.py).
 Effects: fireworks, sparkle, neon, party (cycles those two), fill, rainbow, ripple, and
 christmas, winter, holidays (alternates the two),
+Music effects (listen to what the computer plays, via `parec`; check with `apm listen`,
+pick another source with `--audio-source`): equalizer (the spectrum runs left to right,
+every book is a level meter with a peak cap), pulse (rings leave an object on every beat,
+coloured by the harmony) and melody (pitch classes light their own column, at the height of the
+melody). Effects take an optional `signals` argument (`audio.Signals`); with none they see silence.
 inspect (solid colour per segment, for checking the segmentation) and tour (one
 segment at a time; `--speed 0.5` to go slower).
 `segment` needs the optional `segment` dependency group (PyTorch, ~GBs, plus a model

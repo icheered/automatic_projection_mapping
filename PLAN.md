@@ -62,6 +62,14 @@ We wrote our own small numpy Gray code implementation instead of depending on th
 - [ ] Stretch: radiometric compensation (boost light on dark objects), live re-scan,
       depth-aware effects
 
+8. `audio.py` + music effects: `Analyzer` (numpy: 32-band spectrum with peak hold, onset
+   flux, tempo by autocorrelation and a phase-locked beat grid, chroma, pitch height, build-up
+   trend) fills a `Signals` snapshot; `Listener` captures the default sink monitor via `parec`.
+   Effects stay pure functions of `(canvas, t, signals)`; all history lives in the analyzer.
+   `equalizer` groups stacked segments into bars (`find_bars`), `pulse` and `melody` are
+   beat- and harmony-driven. Synthetic-track tests: tempo within 2%, beat grid within 50 ms.
+   Not tried yet: live check of the effects on the projector, drops/breaks, downbeat.
+
 ## Hardware setup (laptop)
 - Epson projector on HDMI, 1920x1080; COSMIC (Wayland); webcam `/dev/video0`.
 - Scan: dark room, projector in brightest mode,

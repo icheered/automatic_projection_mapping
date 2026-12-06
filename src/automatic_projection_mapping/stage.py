@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import effects, remote, segment
+from . import audio, effects, remote, segment
 from .debug import write_debug
 from .mapping import Mapping
 from .scan import WindowClosed
@@ -68,13 +68,15 @@ def flat_spot(
 class Stage:
     def __init__(self, open_window, size: tuple[int, int], hub: Hub,
                  workdir: Path, camera_url: str, auto_segment: bool = True,
-                 fps: float = 30.0):
+                 fps: float = 30.0, audio_source: str | None = None):
         """`open_window()` returns a projector (show/close); it is only called
         when something has to be shown."""
         self.open_window, self.size, self.hub = open_window, tuple(size), hub
         self.workdir, self.camera_url = Path(workdir), camera_url
         self.auto_segment, self.fps = auto_segment, fps
         self.projector = None
+        self.audio_source = audio_source
+        self.listener: audio.Listener | None = None
         self.folder = latest_scan(self.workdir)
         self.effect = "party"
         self.speed = self.brightness = 1.0
@@ -449,11 +451,23 @@ class Stage:
         img[y : y + side, x : x + side] = qr_image(self.camera_url, side)
         return img
 
+    def signals(self) -> audio.Signals | None:
+        """The music, if the current effect listens; capture starts on first use."""
+        if not effects.uses_signals(self.effect):
+            return None
+        if self.listener is None:
+            self.listener = audio.Listener(self.audio_source)
+        if not self.listener.running and self.listener.error is None:
+            if not self.listener.start():
+                self.publish(self.listener.error)
+        return self.listener.signals
+
     def frame(self) -> np.ndarray:
         w, h = self.size
         if self.mode == "play":
             t = (time.monotonic() - self.started) * self.speed
-            return effects.draw(self.canvas, self.effect, t, self.brightness)
+            return effects.draw(self.canvas, self.effect, t, self.brightness,
+                                self.signals())
         if self.mode == "off":
             return np.zeros((h, w), np.uint8)
         if self.mode == "aim" or self.hub.has_camera:
@@ -485,6 +499,8 @@ class Stage:
         except KeyboardInterrupt:
             pass
         finally:
+            if self.listener is not None:
+                self.listener.stop()
             if self.segmenter:
                 self.segmenter.terminate()
             if self.projector is not None:

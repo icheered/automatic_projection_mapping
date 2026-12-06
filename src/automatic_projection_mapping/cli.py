@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import effects, segment
+from . import audio, effects, segment
 from .debug import write_debug
 from .mapping import Mapping
 from .render import render
@@ -131,6 +131,11 @@ def cmd_play(a) -> None:
     m = Mapping.load(a.mapping)
     canvas = effects.projector_canvas(segment.load_labels(a.segments), m.invert())
     proj = SDLProjector(m.proj_size, a.display)
+    listener = None
+    if effects.uses_signals(a.effect):
+        listener = audio.Listener(a.audio_source)
+        if not listener.start():
+            print(listener.error)
     frames = 0
     start = time.monotonic()
     try:
@@ -138,7 +143,8 @@ def cmd_play(a) -> None:
             t = time.monotonic() - start
             if a.seconds is not None and t >= a.seconds:
                 break
-            proj.show(effects.draw(canvas, a.effect, t * a.speed, a.brightness))
+            signals = listener.signals if listener else None
+            proj.show(effects.draw(canvas, a.effect, t * a.speed, a.brightness, signals))
             frames += 1
             time.sleep(max(0.0, frames / a.fps - (time.monotonic() - start)))
     except KeyboardInterrupt:
@@ -146,6 +152,8 @@ def cmd_play(a) -> None:
     finally:
         elapsed = time.monotonic() - start
         proj.close()
+        if listener:
+            listener.stop()
     print(f"{frames} frames, {frames / max(elapsed, 1e-6):.1f} fps")
 
 
@@ -174,7 +182,8 @@ def cmd_serve(a) -> None:
     base = f"https://{ip}:{a.port}"
     hub = server.Hub()
     stage = Stage(lambda: SDLProjector(a.proj_size, a.display), a.proj_size, hub,
-                  Path(a.dir).resolve(), base, not a.no_segment)
+                  Path(a.dir).resolve(), base, not a.no_segment,
+                  audio_source=a.audio_source)
     stop = server.start(
         server.make_app(hub, token, camera_token, base, stage.preview_file),
         hub, a.port, server.ssl_context(ip))
@@ -190,6 +199,33 @@ def cmd_serve(a) -> None:
         stage.run()
     finally:
         stop()
+
+
+def cmd_listen(a) -> None:
+    """Print what the analysis hears; for checking the audio source."""
+    listener = audio.Listener(a.audio_source)
+    if not listener.start():
+        raise SystemExit(listener.error)
+    print(f"listening to {listener.source} (Ctrl-C to stop)")
+    try:
+        while listener.running:
+            s = listener.signals
+            bars = "".join(" ▁▂▃▄▅▆▇█"[int(v * 8.99)] for v in s.bands)
+            tempo = f"{s.bpm:5.1f} bpm ({s.tempo_confidence:.1f})" if s.bpm else "  no tempo   "
+            beat = "●" if s.beat > 0.5 else "○"
+            # the strongest pitch class, if the harmony is clear
+            names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+            pitch = names[int(s.chroma.argmax())] if s.tonal_clarity > 0.2 else " "
+            print(f"\r{bars} {beat} {tempo} {pitch:2} high {s.pitch_height:.1f} "
+                  f"trend {s.trend:+.1f} ", end="", flush=True)
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        listener.stop()
+        print()
+    if listener.error:
+        print(listener.error)
 
 
 def cmd_link(a) -> None:
@@ -278,6 +314,8 @@ def main() -> None:
     y.add_argument("--speed", type=float, default=1.0, help="animation speed factor")
     y.add_argument("--seconds", type=float, default=None,
                    help="stop after this long (default: until Esc/q)")
+    y.add_argument("--audio-source", help="PulseAudio/PipeWire source for effects that "
+                   "listen (default: what the computer plays)")
     _effect_args(y, "party")
     y.set_defaults(fn=cmd_play)
 
@@ -291,9 +329,15 @@ def main() -> None:
                    help="do not segment automatically after a scan")
     v.add_argument("--effect", choices=sorted(effects.EFFECTS),
                    help="start playing the latest scan right away")
+    v.add_argument("--audio-source", help="PulseAudio/PipeWire source for effects "
+                   "that listen (default: what the computer plays)")
     v.add_argument("--open", action="store_true",
                    help="open the projector window right away")
     v.set_defaults(fn=cmd_serve)
+
+    n = sub.add_parser("listen", help="show what the music analysis hears")
+    n.add_argument("--audio-source", help="default: what the computer plays")
+    n.set_defaults(fn=cmd_listen)
 
     k = sub.add_parser("link", help="print the link that pairs a device")
     k.add_argument("--port", type=int, default=8443)
