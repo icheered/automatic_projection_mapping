@@ -6,6 +6,7 @@ only needs a saved mapping, so it can run on a different machine than playback.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -131,8 +132,12 @@ def segment(
     stability_threshold: float = 0.85,
     crop_layers: int = 1,
     min_area: int = 150,
+    points_per_crop: int = 32,
+    grid: tuple[int, int] = (3, 2),
+    progress: Callable[[int, int], None] | None = None,
 ) -> np.ndarray:
-    """Label image (int32, camera shape) of the objects in the reference photo."""
+    """Label image (int32, camera shape) of the objects in the reference photo.
+    `progress(done, total)` is called as the work advances."""
     try:
         import torch
         from PIL import Image
@@ -145,19 +150,34 @@ def segment(
 
     lit = lit_region(m)
     box = content_box(lit)
+    windows = [box, *tiles(box, *grid)]
+    # the whole scene (with crops) takes about as long as three tiles
+    weights = [3] + [1] * (len(windows) - 1)
+    total = 1 + sum(weights)  # the model load counts one
+    done = 0
+
+    def advance(by: int) -> None:
+        nonlocal done
+        done += by
+        if progress:
+            progress(done, total)
+
+    advance(0)
     photo = brighten(m.reference, lit)
     generator = pipeline(
         "mask-generation",
         model=model,
         device=0 if torch.cuda.is_available() else -1,
     )
+    advance(1)
     masks = []
     # The whole scene first, then closer looks: small objects are often only
     # found when they take up more of the model's input.
-    for window in [box, *tiles(box)]:
+    for window, weight in zip(windows, weights):
         result = generator(
             Image.fromarray(cv2.cvtColor(photo[window], cv2.COLOR_BGR2RGB)),
             points_per_batch=points_per_batch,
+            points_per_crop=points_per_crop,
             pred_iou_thresh=iou_threshold,
             stability_score_thresh=stability_threshold,
             crops_n_layers=crop_layers if window == box else 0,
@@ -169,6 +189,7 @@ def segment(
             )
             if window == box or not cut_by_window(full, window, box):
                 masks.append(full)
+        advance(weight)
     # `min_area` is meant for a scene about 760 px wide; grow it with resolution
     ys, xs = box
     scale = max(1.0, max(ys.stop - ys.start, xs.stop - xs.start) / 760)

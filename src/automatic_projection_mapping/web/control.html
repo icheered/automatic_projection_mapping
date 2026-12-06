@@ -33,6 +33,7 @@
   <section>
     <h2>Projector</h2>
     <button id="display">Open full screen</button>
+    <button data-action="white">White</button>
     <button data-action="stop">Black</button>
   </section>
   <section>
@@ -55,6 +56,7 @@
   <section>
     <h2>Scans and segmentation</h2>
     <div id="scans"></div>
+    <img id="preview-rotated" alt="">
     <img id="preview" alt="">
   </section>
   <section>
@@ -96,7 +98,9 @@ function element(tag, text, parent, cls) {
 }
 
 function showPreview(name) {
-  $("preview").src = `/preview/segments.png?${query}&scan=${encodeURIComponent(name)}&n=${Date.now()}`;
+  const tail = `?${query}&scan=${encodeURIComponent(name)}&n=${Date.now()}`;
+  $("preview-rotated").src = `/preview/segments_rotated.png${tail}`;
+  $("preview").src = `/preview/segments.png${tail}`;
 }
 
 let drawnScans = "";
@@ -127,8 +131,9 @@ function summary(s) {
   let next;
   if (s.mode === "scan") next = "scan running, keep the camera still";
   else if (!current) next = "SCAN NEEDED: connect a camera and press New scan";
-  else if (s.segmenting) next = `segmenting ${s.segmenting.scan}: ${s.segmenting.seconds} s`;
+  else if (s.segmenting) next = `segmenting ${s.segmenting.scan}: ${s.segmenting.total ? Math.round(100 * s.segmenting.done / s.segmenting.total) + "%, " : ""}${s.segmenting.seconds} s`;
   else if (!current.segments) next = "the scan in use needs segmentation";
+  else if (s.mode === "white") next = "showing white (brightness sets the level)";
   else if (s.mode === "play") next = `playing ${s.effect}`;
   else next = "ready: pick an effect";
   return `Projector ${s.display ? "on" : "closed"}, ${camera}. ${next}.`;
@@ -139,8 +144,9 @@ function render(s) {
   if (s.message) $("message").textContent = s.message;
   if (!s.scans) return;
   $("summary").textContent = summary(s);
-  $("progress").hidden = !(s.progress || s.segmenting);
-  if (s.progress) { $("progress").max = s.progress.total; $("progress").value = s.progress.done; }
+  const bar = s.progress || (s.segmenting && s.segmenting.total ? s.segmenting : null);
+  $("progress").hidden = !(bar || s.segmenting);
+  if (bar) { $("progress").max = bar.total; $("progress").value = bar.done; }
   else $("progress").removeAttribute("value");
   $("display").textContent = s.display ? "Close full screen" : "Open full screen";
   if (!$("effects").children.length)

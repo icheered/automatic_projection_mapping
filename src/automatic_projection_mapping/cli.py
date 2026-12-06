@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
@@ -109,11 +110,27 @@ def _write(path: str, img) -> None:
 
 def cmd_segment(a) -> None:
     m = Mapping.load(a.mapping)
-    labels = segment.segment(m, a.model, min_area=a.min_area)
+    tty = sys.stdout.isatty()
+
+    def progress(done: int, total: int) -> None:
+        if tty:  # a live bar
+            n = 30 * done // total
+            print(f"\rsegmenting [{'#' * n}{'.' * (30 - n)}] {100 * done // total}%",
+                  end="\n" if done == total else "", flush=True)
+        else:  # parsed by `serve` to show progress in the browser
+            print(f"progress {done}/{total}", flush=True)
+
+    labels = segment.segment(
+        m, a.model, iou_threshold=a.iou, stability_threshold=a.stability,
+        crop_layers=a.layers, min_area=a.min_area, points_per_crop=a.points,
+        grid=a.tiles, progress=progress)
     segment.save_labels(a.out, labels)
     preview = str(Path(a.out).with_suffix("")) + "_preview.png"
-    _write(preview, segment.preview(m, labels))
-    print(f"saved {a.out}: {labels.max()} segments (see {preview})")
+    image = segment.preview(m, labels)
+    _write(preview, image)
+    rotated = str(Path(a.out).with_suffix("")) + "_preview_rotated.png"
+    _write(rotated, cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE))
+    print(f"saved {a.out}: {labels.max()} segments (see {preview}, {rotated})")
 
 
 def cmd_compose(a) -> None:
@@ -157,6 +174,17 @@ def cmd_play(a) -> None:
     print(f"{frames} frames, {frames / max(elapsed, 1e-6):.1f} fps")
 
 
+def cmd_preview(a) -> None:
+    from .preview import Preview
+    from .stage import latest_scan
+
+    folder = Path(a.scan) if a.scan else latest_scan(Path(a.dir).resolve())
+    if folder is None or not (folder / "segments.npz").exists():
+        raise SystemExit("no segmented scan found; pass a scan folder")
+    Preview(folder, a.effect, a.brightness, a.speed, a.fps, a.audio_source,
+            not a.no_reload, a.rotate).run()
+
+
 def cmd_serve(a) -> None:
     import os
     import signal
@@ -181,7 +209,15 @@ def cmd_serve(a) -> None:
     camera_token = server.load_token(name="camera-token")
     base = f"https://{ip}:{a.port}"
     hub = server.Hub()
-    stage = Stage(lambda: SDLProjector(a.proj_size, a.display), a.proj_size, hub,
+    if a.preview:
+        from .preview import PreviewWindow
+
+        def open_window():
+            return PreviewWindow(lambda: stage.folder, a.rotate)
+    else:
+        def open_window():
+            return SDLProjector(a.proj_size, a.display)
+    stage = Stage(open_window, a.proj_size, hub,
                   Path(a.dir).resolve(), base, not a.no_segment,
                   audio_source=a.audio_source)
     stop = server.start(
@@ -191,10 +227,10 @@ def cmd_serve(a) -> None:
     print(f"control: https://localhost:{a.port}/?t={token}")
     print("(self-signed certificate: accept the browser warning once)", flush=True)
     try:
-        if a.open:
+        if a.open or a.preview:
             stage.open_display()
-        if a.effect:
-            stage.effect = a.effect
+        if a.effect or a.preview:
+            stage.effect = a.effect or stage.effect
             stage.play()
         stage.run()
     finally:
@@ -296,6 +332,13 @@ def main() -> None:
     g.add_argument("--out", default="segments.npz")
     g.add_argument("--model", default=segment.DEFAULT_MODEL)
     g.add_argument("--min-area", type=int, default=150, help="camera pixels")
+    g.add_argument("--points", type=int, default=64,
+                   help="prompt points per side and window (more finds smaller things)")
+    g.add_argument("--tiles", type=_pair, default=(4, 3), metavar="NxM",
+                   help="closer-look windows across x down")
+    g.add_argument("--layers", type=int, default=1, help="extra crop levels, whole scene")
+    g.add_argument("--iou", type=float, default=0.6, help="predicted mask quality cutoff")
+    g.add_argument("--stability", type=float, default=0.7, help="mask stability cutoff")
     g.set_defaults(fn=cmd_segment)
 
     c = sub.add_parser("compose", help="still camera-space overlay from segments")
@@ -319,6 +362,19 @@ def main() -> None:
     _effect_args(y, "party")
     y.set_defaults(fn=cmd_play)
 
+    pv = sub.add_parser("preview", help="run an effect in a window on this computer")
+    pv.add_argument("scan", nargs="?", help="scan folder (default: the latest)")
+    pv.add_argument("--dir", default=".", help="where scans are kept")
+    pv.add_argument("--fps", type=float, default=30.0)
+    pv.add_argument("--speed", type=float, default=1.0)
+    pv.add_argument("--audio-source", help="default: what the computer plays")
+    pv.add_argument("--rotate", type=int, choices=[0, 90, 180, 270], default=90,
+                    help="turn the window counterclockwise by this many degrees")
+    pv.add_argument("--no-reload", action="store_true",
+                    help="do not reload effects.py when it changes")
+    _effect_args(pv, "party")
+    pv.set_defaults(fn=cmd_preview)
+
     v = sub.add_parser("serve", help="web server: remote camera and controls")
     v.add_argument("--port", type=int, default=8443)
     v.add_argument("--dir", default=".", help="where scans are kept")
@@ -331,6 +387,11 @@ def main() -> None:
                    help="start playing the latest scan right away")
     v.add_argument("--audio-source", help="PulseAudio/PipeWire source for effects "
                    "that listen (default: what the computer plays)")
+    v.add_argument("--preview", action="store_true",
+                   help="show the output in a window on this computer instead of the "
+                   "projector (reloads effects.py on save, Tab: raw view)")
+    v.add_argument("--rotate", type=int, choices=[0, 90, 180, 270], default=90,
+                   help="with --preview: turn the window counterclockwise")
     v.add_argument("--open", action="store_true",
                    help="open the projector window right away")
     v.set_defaults(fn=cmd_serve)

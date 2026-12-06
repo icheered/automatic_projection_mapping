@@ -13,6 +13,8 @@ uv run apm show projector.png                                # Esc/q to close
 uv run --group segment apm segment mapping.npz               # -> segments.npz + preview (SAM 2)
 uv run apm compose segments.npz --effect fill                # still, camera space -> overlay.png
 uv run apm play mapping.npz segments.npz --effect party      # animate; Esc/q to stop
+uv run apm preview --effect equalizer                        # window on this computer, no projector;
+                                                             # reloads effects.py on save, </> switch effect
 uv run pytest
 ```
 
@@ -21,6 +23,7 @@ uv run pytest
 uv run --group segment apm service install   # background service, starts with the desktop
 uv run apm link                              # open this once on each device you control from
 uv run apm service status | uninstall
+uv run --group segment apm serve --preview   # same, but output in a window on this computer
 uv run --group segment apm serve             # or run it in a terminal instead
 ```
 The projector window stays closed until a device asks for something to be shown (or "Open
@@ -52,6 +55,9 @@ inspect (solid colour per segment, for checking the segmentation) and tour (one
 segment at a time; `--speed 0.5` to go slower).
 `segment` needs the optional `segment` dependency group (PyTorch, ~GBs, plus a model
 download on first use); everything else runs without it.
+On an AMD GPU use `--group segment-rocm` instead (ROCm build of PyTorch; the default build
+only uses the CPU there, which takes minutes): `uv run --group segment-rocm apm serve --preview`.
+Switching groups swaps the installed PyTorch, so stick to one per machine.
 Scan tips: dark room, fixed camera/projector. Exposure is calibrated against projected
 white unless `--exposure` is given. The projector display is picked by resolution
 (`--proj-size`); override with `--display N`.

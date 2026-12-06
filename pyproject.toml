@@ -31,3 +31,24 @@ segment = [
     "torchvision>=0.29.2",
     "transformers>=5.26.0",
 ]
+# AMD GPUs: `uv sync --group segment-rocm` (instead of `segment`)
+segment-rocm = [
+    "pillow>=13.0.0",
+    "torch>=2.14.0",
+    "torchvision>=0.29.0",
+    "triton-rocm",  # the ROCm torch wheels need the build from the same index
+    "transformers>=5.26.0",
+]
+
+[tool.uv]
+conflicts = [[{ group = "segment" }, { group = "segment-rocm" }]]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-rocm", group = "segment-rocm" }]
+torchvision = [{ index = "pytorch-rocm", group = "segment-rocm" }]
+triton-rocm = [{ index = "pytorch-rocm", group = "segment-rocm" }]
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.2"
+explicit = true

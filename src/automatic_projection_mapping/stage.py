@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -147,19 +148,27 @@ class Stage:
 
     def preview_file(self, name: str, scan: str | None = None) -> Path | None:
         names = {"reference.png": "mapping_reference.png",
-                 "segments.png": "segments_preview.png"}
+                 "segments.png": "segments_preview.png",
+                 "segments_rotated.png": "segments_preview_rotated.png"}
         folder = self.folder
         if scan:  # only known folders, never a path from the request
             folder = {self.scan_name(f): f for f in self.scan_folders()}.get(scan)
         if folder is None or name not in names:
             return None
-        return folder / names[name]
+        path = folder / names[name]
+        if name == "segments_rotated.png" and not path.exists():
+            # scans segmented before the rotated copy existed
+            upright = cv2.imread(str(folder / names["segments.png"]))
+            if upright is not None:
+                cv2.imwrite(str(path), cv2.rotate(upright, cv2.ROTATE_90_COUNTERCLOCKWISE))
+        return path
 
     def publish(self, message: str | None = None) -> None:
         segmenting = None
         if self.segment_folder is not None:
             segmenting = {"scan": self.scan_name(self.segment_folder),
-                          "seconds": int(time.monotonic() - self.segment_started)}
+                          "seconds": int(time.monotonic() - self.segment_started),
+                          **self.segment_progress()}
         status = dict(
             display=self.projector is not None, mode=self.mode,
             effect=self.effect, effects=sorted(effects.EFFECTS),
@@ -224,6 +233,10 @@ class Stage:
             if self.open_display():
                 self.mode = "aim"
                 self.publish("showing white: aim the camera")
+        elif action == "white":  # plain light, at the brightness setting
+            if self.open_display():
+                self.mode = "white"
+                self.publish("showing white")
         elif action == "stop":
             self.mode = "off"
             self.publish("stopped")
@@ -404,6 +417,22 @@ class Stage:
         return [sys.executable, "-m", "automatic_projection_mapping", "segment",
                 str(folder / "mapping.npz"), "--out", str(folder / "segments.npz")]
 
+    def segment_progress(self) -> dict:
+        """{done, total} from the last `progress a/b` line the segmenter wrote.
+        (pread: the child shares the file offset, which must not move.)"""
+        try:
+            text = os.pread(self._log.fileno(), 1 << 16, 0).decode(errors="replace")
+        except (OSError, ValueError):
+            return {}
+        for line in reversed(text.splitlines()):
+            if line.startswith("progress "):
+                try:
+                    done, total = line.split()[1].split("/")
+                    return {"done": int(done), "total": int(total)}
+                except ValueError:
+                    break
+        return {}
+
     def check_segmentation(self) -> None:
         if self.segmenter is None:
             return
@@ -475,6 +504,8 @@ class Stage:
                                 self.signals())
         if self.mode == "off":
             return np.zeros((h, w), np.uint8)
+        if self.mode == "white":
+            return np.full((h, w), round(255 * self.brightness), np.uint8)
         if self.mode == "aim" or self.hub.has_camera:
             return np.full((h, w), 255, np.uint8)
         return self.idle
