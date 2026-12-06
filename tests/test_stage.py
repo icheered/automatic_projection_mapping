@@ -147,3 +147,17 @@ def test_toggle_shows_the_output_and_hides_it_again(tmp_path):
     hub.commands.put({"action": "toggle"})
     stage.step()
     assert stage.mode == "play" and stage.effect == "neon" and len(windows) == 2
+
+
+def test_cancel_segmentation_stops_the_child_and_clears_the_queue(tmp_path):
+    first = add_scan(tmp_path, "a")
+    second = add_scan(tmp_path, "b")
+    stage, _, _ = make_stage(tmp_path)
+    stage.segment_command = lambda f: [sys.executable, "-c", "import time; time.sleep(60)"]
+    stage.request_segmentation(first)
+    stage.request_segmentation(second)
+    child = stage.segmenter
+    stage.cancel_segmentation()
+    assert child.poll() is not None
+    assert stage.segmenter is None and stage.segment_folder is None
+    assert stage.segment_queue == []

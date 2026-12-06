@@ -271,6 +271,8 @@ class Stage:
                 self.publish("scan first")
             else:
                 self.request_segmentation(self.folder)
+        elif action == "cancel_segmentation":
+            self.cancel_segmentation()
         elif action == "quit":
             self.running = False
 
@@ -425,6 +427,23 @@ class Stage:
             self.segment_command(folder), stdout=self._log, stderr=subprocess.STDOUT)
         self.segment_folder, self.segment_started = folder, time.monotonic()
         self.publish(f"segmenting {self.scan_name(folder)} (takes a while)")
+
+    def cancel_segmentation(self) -> None:
+        """Stop the running segmentation and forget the queued ones."""
+        queued, self.segment_queue = self.segment_queue, []
+        if self.segmenter is None:
+            self.publish("cancelled segmentation" if queued else "no segmentation running")
+            return
+        self.segmenter.terminate()
+        try:
+            self.segmenter.wait(5)
+        except subprocess.TimeoutExpired:
+            self.segmenter.kill()
+            self.segmenter.wait()
+        self.segmenter = None
+        folder, self.segment_folder = self.segment_folder, None
+        self._log.close()
+        self.publish(f"cancelled segmentation of {self.scan_name(folder)}")
 
     def segment_command(self, folder: Path) -> list[str]:
         return [sys.executable, "-m", "automatic_projection_mapping", "segment",

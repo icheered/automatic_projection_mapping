@@ -127,6 +127,8 @@ function drawScans(s) {
     element("div", `camera ${scan.camera || "?"}, ${mapped} mapped, ` +
       (scan.segments ? `${scan.segments} segments, ` : "") + scan.state, box, "small");
     if (!selected) element("button", "Use", box).onclick = () => send({ action: "select", scan: scan.name });
+    if (["segmenting", "waiting to be segmented"].includes(scan.state))
+      element("button", "Cancel segmentation", box).onclick = () => send({ action: "cancel_segmentation" });
     if (selected && !["segmenting", "waiting to be segmented"].includes(scan.state))
       element("button", scan.segments ? "Segment again" : "Segment", box).onclick = () => send({ action: "segment" });
     if (scan.segments) element("button", "Show segments", box).onclick = () => showPreview(scan.name);
