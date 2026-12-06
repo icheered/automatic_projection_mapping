@@ -10,7 +10,7 @@ uv run apm scan --debug scan_debug --save-captures captures.npz  # -> mapping.np
 uv run apm decode captures.npz --min-contrast 8 --debug scan_debug  # re-decode offline
 uv run apm render mapping.npz overlay.png --out projector.png # overlay is in camera space
 uv run apm show projector.png                                # Esc/q to close
-uv run --group segment apm segment mapping.npz               # -> segments.npz + preview (SAM 2)
+uv run --group segment-amd apm segment mapping.npz               # -> segments.npz + preview (SAM 2)
 uv run apm compose segments.npz --effect fill                # still, camera space -> overlay.png
 uv run apm play mapping.npz segments.npz --effect party      # animate; Esc/q to stop
 uv run apm laser tunnel                                      # lines/points on black, for smoke; no scan needed
@@ -21,11 +21,11 @@ uv run pytest
 
 ## Remote camera (phone or any browser)
 ```
-uv run --group segment apm service install   # background service, starts with the desktop
+uv run --group segment-amd apm service install   # background service, starts with the desktop
 uv run apm link                              # open this once on each device you control from
 uv run apm service status | uninstall
-uv run --group segment apm serve --preview   # same, but output in a window on this computer
-uv run --group segment apm serve             # or run it in a terminal instead
+uv run --group segment-amd apm serve --preview   # same, but output in a window on this computer
+uv run --group segment-amd apm serve             # or run it in a terminal instead
 ```
 The projector window stays closed until a device asks for something to be shown (or "Open
 full screen"); Esc or q on the host closes it and leaves the server running. The control
@@ -58,11 +58,14 @@ dots, comets (points), curtain, fan, sweep, ribbon (sheets), polygons, tunnel (o
 show (cycles all). The beam width slider goes down to a single pixel.
 inspect (solid colour per segment, for checking the segmentation) and tour (one
 segment at a time; `--speed 0.5` to go slower).
-`segment` needs the optional `segment` dependency group (PyTorch, ~GBs, plus a model
-download on first use); everything else runs without it.
-On an AMD GPU use `--group segment-rocm` instead (ROCm build of PyTorch; the default build
-only uses the CPU there, which takes minutes): `uv run --group segment-rocm apm serve --preview`.
-Switching groups swaps the installed PyTorch, so stick to one per machine.
+`segment` needs one of the optional dependency groups (PyTorch, ~GBs, plus a model
+download on first use); everything else runs without them: `segment-nvidia` (CUDA),
+`segment-amd` (ROCm) or `segment-cpu` (any computer, much slower, a few minutes).
+Replace `segment-amd` in the commands above with the one for your machine. Switching
+groups swaps the installed PyTorch, so stick to one per machine.
+Steam Deck: `segment-amd` works, but only with workarounds that `segment.py` sets by
+itself on that GPU (`HSA_OVERRIDE_GFX_VERSION=10.3.0`, `HSA_ENABLE_SDMA=0`,
+`AMD_SERIALIZE_KERNEL=2`; without them it hangs or crashes).
 Scan tips: dark room, fixed camera/projector. Exposure is calibrated against projected
 white unless `--exposure` is given. The projector display is picked by resolution
 (`--proj-size`); override with `--display N`.

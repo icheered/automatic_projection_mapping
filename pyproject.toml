@@ -25,14 +25,23 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
 ]
-segment = [
+# Object segmentation needs exactly one of these (pick the one for your hardware):
+#   uv sync --group segment-cpu     any computer, slow
+#   uv sync --group segment-nvidia  NVIDIA GPU (CUDA)
+#   uv sync --group segment-amd     AMD GPU (ROCm), also the Steam Deck
+segment-cpu = [
+    "pillow>=13.0.0",
+    "torch>=2.14.0",
+    "torchvision>=0.29.0",
+    "transformers>=5.26.0",
+]
+segment-nvidia = [
     "pillow>=13.0.0",
     "torch>=2.15.0",
     "torchvision>=0.29.2",
     "transformers>=5.26.0",
 ]
-# AMD GPUs: `uv sync --group segment-rocm` (instead of `segment`)
-segment-rocm = [
+segment-amd = [
     "pillow>=13.0.0",
     "torch>=2.14.0",
     "torchvision>=0.29.0",
@@ -41,12 +50,27 @@ segment-rocm = [
 ]
 
 [tool.uv]
-conflicts = [[{ group = "segment" }, { group = "segment-rocm" }]]
+conflicts = [[
+    { group = "segment-cpu" },
+    { group = "segment-nvidia" },
+    { group = "segment-amd" },
+]]
 
 [tool.uv.sources]
-torch = [{ index = "pytorch-rocm", group = "segment-rocm" }]
-torchvision = [{ index = "pytorch-rocm", group = "segment-rocm" }]
-triton-rocm = [{ index = "pytorch-rocm", group = "segment-rocm" }]
+torch = [
+    { index = "pytorch-cpu", group = "segment-cpu" },
+    { index = "pytorch-rocm", group = "segment-amd" },
+]
+torchvision = [
+    { index = "pytorch-cpu", group = "segment-cpu" },
+    { index = "pytorch-rocm", group = "segment-amd" },
+]
+triton-rocm = [{ index = "pytorch-rocm", group = "segment-amd" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-rocm"

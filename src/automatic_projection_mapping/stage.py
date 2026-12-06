@@ -92,6 +92,8 @@ class Stage:
         self.segmenter: subprocess.Popen | None = None
         self.segment_folder: Path | None = None
         self.segment_queue: list[Path] = []
+        self.segment_models: dict[Path, str] = {}  # model chosen for queued scans
+        self.segment_model = segment.DEFAULT_MODEL  # of the running one
         self.segment_errors: dict[Path, str] = {}
         self._log = None
         self._counts: dict[Path, tuple[float, int]] = {}
@@ -143,8 +145,14 @@ class Stage:
             state = f"segmentation failed: {self.segment_errors[folder]}"
         else:
             state = "not segmented"
+        model = None
+        if count:
+            try:
+                model = (folder / "segments.model").read_text().strip() or None
+            except OSError:
+                pass
         return {**info, "name": self.scan_name(folder), "taken": taken,
-                "segments": count, "state": state}
+                "segments": count, "state": state, "model": model}
 
     # state -------------------------------------------------------------------
 
@@ -169,6 +177,7 @@ class Stage:
         segmenting = None
         if self.segment_folder is not None:
             segmenting = {"scan": self.scan_name(self.segment_folder),
+                          "model": self.segment_model,
                           "seconds": int(time.monotonic() - self.segment_started),
                           **self.segment_progress()}
         status = dict(
@@ -179,6 +188,7 @@ class Stage:
             selected=self.scan_name(self.folder) if self.folder else None,
             scans=[self._describe(f) for f in self.scan_folders()],
             segmenting=segmenting, progress=self.progress,
+            models=segment.MODELS, default_model=segment.DEFAULT_MODEL,
         )
         if message is not None:
             status["message"] = message
@@ -270,7 +280,11 @@ class Stage:
             if self.folder is None:
                 self.publish("scan first")
             else:
-                self.request_segmentation(self.folder)
+                model = command.get("model") or segment.DEFAULT_MODEL
+                if model in segment.MODELS:
+                    self.request_segmentation(self.folder, model)
+                else:
+                    self.publish(f"unknown model {model}")
         elif action == "cancel_segmentation":
             self.cancel_segmentation()
         elif action == "quit":
@@ -406,13 +420,15 @@ class Stage:
 
     # segmentation --------------------------------------------------------------
 
-    def request_segmentation(self, folder: Path) -> None:
+    def request_segmentation(self, folder: Path, model: str | None = None) -> None:
         if importlib.util.find_spec("torch") is None:
-            self.publish("segmentation packages missing: uv sync --group segment")
+            self.publish("segmentation packages missing: uv sync --group segment-cpu, segment-nvidia or segment-amd")
             return
         if folder != self.segment_folder and folder not in self.segment_queue:
             self.segment_queue.append(folder)
             self.segment_errors.pop(folder, None)
+        if model and folder in self.segment_queue:
+            self.segment_models[folder] = model
         self._next_segmentation()
 
     def _next_segmentation(self) -> None:
@@ -420,6 +436,7 @@ class Stage:
             self.publish()
             return
         folder = self.segment_queue.pop(0)
+        self.segment_model = self.segment_models.pop(folder, segment.DEFAULT_MODEL)
         self._log = tempfile.TemporaryFile()
         # written under another name so a half finished or failed run never
         # replaces good segments
@@ -431,6 +448,7 @@ class Stage:
     def cancel_segmentation(self) -> None:
         """Stop the running segmentation and forget the queued ones."""
         queued, self.segment_queue = self.segment_queue, []
+        self.segment_models.clear()
         if self.segmenter is None:
             self.publish("cancelled segmentation" if queued else "no segmentation running")
             return
@@ -447,7 +465,8 @@ class Stage:
 
     def segment_command(self, folder: Path) -> list[str]:
         return [sys.executable, "-m", "automatic_projection_mapping", "segment",
-                str(folder / "mapping.npz"), "--out", str(folder / "segments.npz")]
+                str(folder / "mapping.npz"), "--out", str(folder / "segments.npz"),
+                "--model", self.segment_model]
 
     def segment_progress(self) -> dict:
         """{done, total} from the last `progress a/b` line the segmenter wrote.
@@ -484,7 +503,8 @@ class Stage:
             self.publish(f"segmentation of {name} failed: {self.segment_errors[folder]}")
         else:
             took = time.monotonic() - self.segment_started
-            self.publish(f"segmented {name} in {took:.0f} s")
+            (folder / "segments.model").write_text(self.segment_model + "\n")
+            self.publish(f"segmented {name} with {self.segment_model.split('/')[-1]} in {took:.0f} s")
             if folder == self.folder and self.projector is not None:
                 self.idle = self.idle_image()
                 if self.mode in ("idle", "aim"):

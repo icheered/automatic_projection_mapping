@@ -105,6 +105,9 @@ function element(tag, text, parent, cls) {
   return e;
 }
 
+let chosenModel = null;
+const shortModel = (model) => model.split("/").pop().replace("sam2.1-hiera-", "");
+
 function showPreview(name) {
   const tail = `?${query}&scan=${encodeURIComponent(name)}&n=${Date.now()}`;
   $("preview-rotated").src = `/preview/segments_rotated.png${tail}`;
@@ -125,12 +128,22 @@ function drawScans(s) {
     element("div", new Date(scan.taken * 1000).toLocaleString() + (selected ? "  (in use)" : ""), box);
     const mapped = scan.mapped === undefined ? "?" : (100 * scan.mapped).toFixed(1) + "%";
     element("div", `camera ${scan.camera || "?"}, ${mapped} mapped, ` +
-      (scan.segments ? `${scan.segments} segments, ` : "") + scan.state, box, "small");
+      (scan.segments ? `${scan.segments} segments${scan.model ? " (" + shortModel(scan.model) + ")" : ""}, ` : "") + scan.state, box, "small");
     if (!selected) element("button", "Use", box).onclick = () => send({ action: "select", scan: scan.name });
     if (["segmenting", "waiting to be segmented"].includes(scan.state))
       element("button", "Cancel segmentation", box).onclick = () => send({ action: "cancel_segmentation" });
-    if (selected && !["segmenting", "waiting to be segmented"].includes(scan.state))
-      element("button", scan.segments ? "Segment again" : "Segment", box).onclick = () => send({ action: "segment" });
+    if (selected && !["segmenting", "waiting to be segmented"].includes(scan.state)) {
+      const pick = element("select", "", box);
+      pick.title = "model: larger is slower, and may find more or cleaner objects";
+      for (const model of s.models || []) {
+        const o = element("option", shortModel(model) + (model === s.default_model ? " (default)" : ""), pick);
+        o.value = model;
+      }
+      pick.value = chosenModel || s.default_model;
+      pick.onchange = () => { chosenModel = pick.value; };
+      element("button", scan.segments ? "Segment again" : "Segment", box).onclick =
+        () => send({ action: "segment", model: pick.value });
+    }
     if (scan.segments) element("button", "Show segments", box).onclick = () => showPreview(scan.name);
   }
 }

@@ -6,6 +6,7 @@ only needs a saved mapping, so it can run on a different machine than playback.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,6 +16,8 @@ import numpy as np
 from .mapping import Mapping
 
 DEFAULT_MODEL = "facebook/sam2.1-hiera-small"
+# smallest to largest; the browser offers these
+MODELS = [f"facebook/sam2.1-hiera-{size}" for size in ("tiny", "small", "base-plus", "large")]
 
 
 def lit_region(m: Mapping) -> np.ndarray:
@@ -124,6 +127,35 @@ def labels_from_masks(
     return out
 
 
+# PCI ids of the Steam Deck APUs (LCD "Van Gogh", OLED): RDNA 2, gfx1033
+STEAM_DECK_GPUS = {"0x163f", "0x1435"}
+
+
+def steam_deck_gpu() -> bool:
+    for path in Path("/sys/class/drm").glob("card[0-9]/device"):
+        try:
+            if ((path / "vendor").read_text().strip() == "0x1002"
+                    and (path / "device").read_text().strip() in STEAM_DECK_GPUS):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def apply_gpu_workarounds() -> None:
+    """Settings the ROCm build of PyTorch needs on the Steam Deck. Must run
+    before torch is imported; whatever the user already set is left alone.
+    - ROCm ships no gfx1033 kernels, but the gfx1030 ones run on it
+    - the SDMA copy engine hangs on a host-to-GPU copy
+    - without serialised kernel launches the GPU crashes with a hardware
+      exception (found by trial; level 2 is the fastest that stays up)"""
+    if steam_deck_gpu():
+        for key, value in (("HSA_OVERRIDE_GFX_VERSION", "10.3.0"),
+                           ("HSA_ENABLE_SDMA", "0"),
+                           ("AMD_SERIALIZE_KERNEL", "2")):
+            os.environ.setdefault(key, value)
+
+
 def segment(
     m: Mapping,
     model: str = DEFAULT_MODEL,
@@ -138,6 +170,7 @@ def segment(
 ) -> np.ndarray:
     """Label image (int32, camera shape) of the objects in the reference photo.
     `progress(done, total)` is called as the work advances."""
+    apply_gpu_workarounds()
     try:
         import torch
         from PIL import Image
@@ -145,7 +178,7 @@ def segment(
     except ImportError as e:
         raise SystemExit(
             f"segmentation needs extra packages ({e.name}): "
-            "uv run --group segment apm segment ..."
+            "uv run --group segment-cpu|segment-nvidia|segment-amd apm segment ..."
         ) from e
 
     lit = lit_region(m)

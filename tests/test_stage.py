@@ -161,3 +161,31 @@ def test_cancel_segmentation_stops_the_child_and_clears_the_queue(tmp_path):
     assert child.poll() is not None
     assert stage.segmenter is None and stage.segment_folder is None
     assert stage.segment_queue == []
+
+
+def test_segment_command_uses_the_chosen_model_and_records_it(tmp_path):
+    folder = add_scan(tmp_path, "a")
+    stage, hub, _ = make_stage(tmp_path)
+    seen = []
+    save = ("import sys, numpy as np; l = np.zeros((200, 320), np.int32); "
+            "l[50:150, 50:150] = 1; np.savez(sys.argv[1], labels=l)")
+    stage.segment_command = lambda f: (seen.append(stage.segment_model),
+                                       [sys.executable, "-c", save, str(f / "segments.npz")])[1]
+    stage.folder = folder
+    stage.handle({"action": "segment", "model": segment.MODELS[0]})
+    deadline = time.monotonic() + 30
+    while stage.segmenter or stage.segment_queue:
+        assert time.monotonic() < deadline
+        stage.step()
+    assert seen == [segment.MODELS[0]]
+    assert (folder / "segments.model").read_text().strip() == segment.MODELS[0]
+    scan = next(s for s in hub.status["scans"] if s["name"] == "a")
+    assert scan["model"] == segment.MODELS[0] and scan["state"] == "ready"
+
+
+def test_unknown_model_is_refused(tmp_path):
+    folder = add_scan(tmp_path, "a")
+    stage, _, _ = make_stage(tmp_path)
+    stage.folder = folder
+    stage.handle({"action": "segment", "model": "evil/model"})
+    assert stage.segmenter is None and not stage.segment_queue
