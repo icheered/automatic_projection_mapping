@@ -46,8 +46,14 @@
     <h2>Laser (needs smoke; no scan needed)</h2>
     <div id="lasers"></div>
     <label>Beam width <input id="beam" type="range" min="1" max="8" step="1" value="2"></label>
+    <label>Amount <input id="count" type="range" min="0.2" max="3" step="0.1" value="1"></label>
+    <label>Size <input id="scale" type="range" min="0.3" max="2" step="0.05" value="1"></label>
+    <label>Color shift <input id="hue" type="range" min="0" max="1" step="0.02" value="0"></label>
+    <label>Color amount <input id="color" type="range" min="0" max="1" step="0.05" value="1"></label>
+    <label>Tail length <input id="trail" type="range" min="0.2" max="3" step="0.1" value="1"></label>
     <p class="small">Black picture with thin lines and points of light. Speed and brightness
-      above apply too. A width of 1 is a single pixel.</p>
+      above apply too. A width of 1 is a single pixel. Amount is the number of
+      beams or shapes; tail length only affects comets.</p>
   </section>
   <section>
     <h2>Camera and scanning</h2>
@@ -87,7 +93,7 @@ const send = data => ws && ws.readyState === 1 && ws.send(JSON.stringify({ type:
 document.querySelectorAll("[data-action]").forEach(b => b.onclick = () => send({ action: b.dataset.action }));
 $("display").onclick = () => send({ action: "display", on: !state.display });
 $("beam").oninput = () => send({ action: "set", beam: Number($("beam").value) });
-for (const id of ["speed", "brightness"])
+for (const id of ["speed", "brightness", "count", "scale", "hue", "color", "trail"])
   $(id).oninput = () => send({ action: "set", [id]: Number($(id).value) });
 $("usecamera").onclick = () => {
   const frame = document.createElement("iframe");
@@ -195,6 +201,8 @@ function render(s) {
   document.querySelectorAll("[data-camera]").forEach(b => b.disabled = !s.camera || s.mode === "scan");
   for (const id of ["speed", "brightness", "beam"])
     if (document.activeElement !== $(id) && s[id] !== undefined) $(id).value = s[id];
+  for (const id in s.look || {})
+    if (document.activeElement !== $(id)) $(id).value = s.look[id];
   drawScans(s);
 }
 

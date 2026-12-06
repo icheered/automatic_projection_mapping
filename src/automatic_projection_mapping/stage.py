@@ -82,6 +82,7 @@ class Stage:
         self.effect = "party"
         self.laser = "show"
         self.beam = 2  # laser line width in projector pixels
+        self.look = {k: v[2] for k, v in lasers.LOOK.items()}  # other laser controls
         self.speed = self.brightness = 1.0
         self.mode = "idle"  # idle | aim | off | scan | play | laser | white
         self.canvas = None
@@ -184,6 +185,7 @@ class Stage:
             display=self.projector is not None, mode=self.mode,
             effect=self.effect, effects=sorted(effects.EFFECTS),
             lasers=lasers.NAMES, laser=self.laser, beam=self.beam,
+            look=self.look, look_range=lasers.LOOK,
             speed=self.speed, brightness=self.brightness,
             selected=self.scan_name(self.folder) if self.folder else None,
             scans=[self._describe(f) for f in self.scan_folders()],
@@ -248,6 +250,9 @@ class Stage:
                 self.publish(f"laser: {self.laser}")
         elif action == "set":
             self.beam = int(np.clip(command.get("beam", self.beam), 1, 8))
+            for key, (low, high, _) in lasers.LOOK.items():
+                if key in command:
+                    self.look[key] = float(np.clip(command[key], low, high))
             self.speed = float(np.clip(command.get("speed", self.speed), 0.05, 5))
             self.brightness = float(
                 np.clip(command.get("brightness", self.brightness), 0.0, 1.0))
@@ -556,7 +561,8 @@ class Stage:
                                 self.signals())
         if self.mode == "laser":
             t = (time.monotonic() - self.started) * self.speed
-            return lasers.render(self.laser, self.size, t, self.brightness, self.beam)
+            return lasers.render(self.laser, self.size, t, self.brightness, self.beam,
+                                 **self.look)
         if self.mode == "off":
             return np.zeros((h, w), np.uint8)
         if self.mode == "white":

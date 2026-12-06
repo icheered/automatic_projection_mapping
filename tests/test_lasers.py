@@ -32,3 +32,22 @@ def test_stage_plays_lasers_without_a_scan(tmp_path):
     assert stage.mode == "laser" and stage.laser == "tunnel" and stage.beam == 3
     assert windows[0].frames == 1 and hub.status["laser"] == "tunnel"
     assert stage.frame().any()
+
+
+@pytest.mark.parametrize("name", lasers.NAMES)
+def test_look_controls_change_the_picture(name):
+    base = lasers.render(name, SIZE, 3.0)
+    for key, (low, high, default) in lasers.LOOK.items():
+        for value in (low, high):
+            img = lasers.render(name, SIZE, 3.0, **{key: value})
+            assert img.shape == base.shape
+    assert (lasers.render(name, SIZE, 3.0, count=0.3) != base).any() or name == "show"
+    assert not (lasers.render(name, SIZE, 3.0, color=0.0)[..., 0] != lasers.render(name, SIZE, 3.0, color=0.0)[..., 2]).any()
+
+
+def test_stage_clamps_look_controls(tmp_path):
+    stage, hub, _ = make_stage(tmp_path)
+    hub.commands.put({"action": "set", "count": 99, "hue": 0.5})
+    stage.step()
+    assert stage.look["count"] == 3.0 and stage.look["hue"] == 0.5
+    assert hub.status["look"]["count"] == 3.0

@@ -247,7 +247,8 @@ def cmd_laser(a) -> None:
             t = time.monotonic() - start
             if a.seconds is not None and t >= a.seconds:
                 break
-            proj.show(lasers.render(a.preset, a.proj_size, t * a.speed, a.brightness, a.beam))
+            proj.show(lasers.render(a.preset, a.proj_size, t * a.speed, a.brightness, a.beam,
+                                     **{k: getattr(a, k) for k in lasers.LOOK}))
             frames += 1
             time.sleep(max(0.0, frames / a.fps - (time.monotonic() - start)))
     except KeyboardInterrupt:
@@ -389,6 +390,9 @@ def main() -> None:
     ls.add_argument("--speed", type=float, default=1.0)
     ls.add_argument("--brightness", type=float, default=1.0)
     ls.add_argument("--beam", type=int, default=2, help="line width in pixels (1: one pixel)")
+    for key, (low, high, default) in lasers.LOOK.items():
+        ls.add_argument(f"--{key}", type=float, default=default,
+                        help=f"{low} to {high} (default {default})")
     ls.add_argument("--seconds", type=float, default=None)
     ls.set_defaults(fn=cmd_laser)
 
