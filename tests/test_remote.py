@@ -78,7 +78,7 @@ def running(tmp_path):
     stage = Stage(lambda: SimProjector(rig), PROJ, hub, tmp_path,
                   "https://example", auto_segment=False)
     stop_server = server.start(
-        server.make_app(hub, TOKEN, CAMERA, "https://example", stage.preview_file),
+        server.make_app(hub, TOKEN, CAMERA, "https://example", stage.preview_file, auth=True),
         hub, port, None)
     yield rig, hub, stage, port
     stop_server()
@@ -145,7 +145,7 @@ def test_bare_address_gives_camera_access_only(running):
 def test_plain_and_tls_share_the_port(tmp_path):
     hub, port = server.Hub(), free_port()
     stop = server.start(
-        server.make_app(hub, TOKEN, CAMERA, "https://x", lambda name, scan: None),
+        server.make_app(hub, TOKEN, CAMERA, "https://x", lambda name, scan: None, auth=True),
         hub, port, server.ssl_context("127.0.0.1", tmp_path))
 
     async def run():

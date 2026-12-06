@@ -203,9 +203,13 @@ COOKIE = "apm"
 
 
 def make_app(
-    hub: Hub, token: str, camera_token: str, camera_url: str, files
+    hub: Hub, token: str, camera_token: str, camera_url: str, files,
+    auth: bool = False,
 ) -> web.Application:
-    """`token` opens everything. A browser that has used it once keeps it in a
+    """With `auth` off (the default) there is no login: every request is
+    trusted, which is only right on a private network. With it on:
+
+    `token` opens everything. A browser that has used it once keeps it in a
     cookie ("paired"), so afterwards the bare address is enough. For anyone else
     the bare address hands out `camera_token`, which only allows acting as the
     camera. `camera_url` is the bare address; `files(name, scan)` returns the
@@ -222,6 +226,11 @@ def make_app(
 
     @web.middleware
     async def authorise(request, handler):
+        if not auth:
+            response = await handler(request)
+            if not response.prepared:
+                response.headers["Cache-Control"] = "no-store"
+            return response
         given = request.query.get("t", "")
         by_token = matches(given, token)
         full = by_token or paired(request)
@@ -286,7 +295,7 @@ def make_app(
         web.get("/", page("control.html")),
         web.get("/control", page("control.html")),
         web.get("/camera", page("camera.html")),
-        web.get("/qr.png", code(camera_url)),
+        web.get("/qr.png", code(camera_url if auth else f"{camera_url}/camera")),
         web.get("/pair.png", code(f"{camera_url}/?t={token}")),
         web.get("/preview/{name}", preview),
         web.get("/ws", socket_handler),

@@ -106,7 +106,7 @@ def test_select_ignores_unknown_names(tmp_path):
 def test_paired_browser_needs_only_the_address(tmp_path):
     hub, port = server.Hub(), free_port()
     stop = server.start(
-        server.make_app(hub, TOKEN, CAMERA, "https://x", lambda name, scan: None),
+        server.make_app(hub, TOKEN, CAMERA, "https://x", lambda name, scan: None, auth=True),
         hub, port, server.ssl_context("127.0.0.1", tmp_path))
     base = f"https://127.0.0.1:{port}"
 

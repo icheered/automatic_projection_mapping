@@ -224,7 +224,7 @@ def cmd_serve(a) -> None:
         server.make_app(hub, token, camera_token, base, stage.preview_file),
         hub, a.port, server.ssl_context(ip))
     print(f"camera:  {ip}:{a.port}")
-    print(f"control: https://localhost:{a.port}/?t={token}")
+    print(f"control: https://localhost:{a.port}/")
     print("(self-signed certificate: accept the browser warning once)", flush=True)
     try:
         if a.open or a.preview:
@@ -287,9 +287,8 @@ def cmd_listen(a) -> None:
 def cmd_link(a) -> None:
     from . import server
 
-    token = server.load_token()
-    print(f"this machine:  https://localhost:{a.port}/?t={token}")
-    print(f"other devices: https://{server.lan_ip()}:{a.port}/?t={token}")
+    print(f"this machine:  https://localhost:{a.port}/")
+    print(f"other devices: https://{server.lan_ip()}:{a.port}/")
 
 
 def cmd_service(a) -> None:

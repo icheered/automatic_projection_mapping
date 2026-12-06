@@ -74,9 +74,6 @@
   </section>
   <section>
     <h2>Other devices</h2>
-    <details><summary>Pair a device for full control</summary>
-      <p class="small">Scan once; afterwards that browser only needs the address. Keep this
-        code private.</p><img class="qr" id="pair" alt="pairing code"></details>
     <details><summary>Add a camera only</summary><img class="qr" id="qr" alt="camera code"></details>
   </section>
 </main>
@@ -85,7 +82,6 @@
 const $ = id => document.getElementById(id);
 const query = "t=" + encodeURIComponent(new URLSearchParams(location.search).get("t") || "");
 $("qr").src = "/qr.png?" + query;
-$("pair").src = "/pair.png?" + query;
 // keep the secret out of the address bar; the cookie takes over
 if (location.search) history.replaceState(null, "", location.pathname);
 let ws, state = {};
