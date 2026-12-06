@@ -385,9 +385,11 @@ def _snowflakes(c: Canvas, t: float, cells: float, fall: float, salt: float):
     u = c.x * cells + 0.35 * np.sin(t * 0.9 + c.y * 9.0 + salt)
     v = (c.y - t * fall) * cells
     iu, iv = np.floor(u), np.floor(v)
-    du = u - iu - (0.25 + 0.5 * _hash(iu, iv, salt))
-    dv = v - iv - (0.25 + 0.5 * _hash(iu, iv, salt + 1.0))
-    present = _hash(iu, iv, salt + 2.0) < 0.55
+    h = _hash(iu, iv, salt)  # one hash per cell, spread into three numbers
+    h2, h3 = (h * 7.31) % 1.0, (h * 13.77) % 1.0
+    du = u - iu - (0.25 + 0.5 * h)
+    dv = v - iv - (0.25 + 0.5 * h2)
+    present = h3 < 0.55
     return present * np.clip((0.17 - np.hypot(du, dv)) / 0.07, 0.0, 1.0)
 
 
@@ -678,12 +680,27 @@ _bars: tuple[np.ndarray, Bars] | None = None
 _bars_lock = threading.Lock()
 
 
+# Music effects only light small things (books, trinkets); a cupboard or a wall
+# would swallow the show. Sizes are in x/y units (the content is 1 wide).
+MAX_AREA = 0.012  # of a segment's bounding box
+MAX_SIDE = 0.3
+
+
+def small_ones(c: Canvas) -> np.ndarray:
+    """(n+1,) bool: segments small enough for the music effects to light."""
+    w, h = c.extent[:, 0], c.extent[:, 1]
+    small = (w * h < MAX_AREA) & (np.maximum(w, h) < MAX_SIDE)
+    small[0] = False
+    return small
+
+
 def _bars_of(c: Canvas) -> Bars:
     """`find_bars` for this canvas, computed once (canvas chunks share `box`)."""
     global _bars
     with _bars_lock:
         if _bars is None or _bars[0] is not c.box:
-            _bars = (c.box, find_bars(c.box))
+            box = np.where(small_ones(c)[:, None], c.box, 0.0)  # big ones: no bar
+            _bars = (c.box, find_bars(box))
         return _bars[1]
 
 
@@ -710,6 +727,7 @@ def equalizer(c: Canvas, t: float, signals: Signals) -> np.ndarray:
     shape = (0.6 + 0.4 * _glow(c, 6.0)) * bars.weight[lab]  # big panels stay calmer
     out = colors[lab] * (base + (1.0 - base) * lit * shape)[:, None]
     out += (1.0 - out) * (0.85 * cap)[:, None]
+    out *= small_ones(c)[lab][:, None]
     return np.minimum(out, 1.0)
 
 
@@ -748,19 +766,20 @@ def melody(c: Canvas, t: float, signals: Signals) -> np.ndarray:
     near = np.exp(-(((c.centers[:, 0:1] - columns[None, :]) / (0.7 * width / 12)) ** 2))
     note_hue = ((np.arange(12) * 7) % 12) / 12.0
     seg = (near * (s.chroma**2)[None, :]) @ hsv(note_hue)  # (n+1, 3)
-    seg = np.minimum(seg * 2.5, 1.0)
+    seg = np.minimum(seg * 2.5, 1.0) * small_ones(c)[:, None]
     target = 2.0 * c.center[1] * (1.0 - s.pitch_height)
     band = np.exp(-(((c.y - target) / 0.16) ** 2))
     seg_band = np.exp(-(((c.centers[:, 1] - target) / 0.14) ** 2))
     shape = 0.2 + 0.8 * (0.6 * seg_band[c.label] + 0.4 * band)
     out = seg[c.label] * (shape * (0.4 + 0.6 * _glow(c, 8.0)))[:, None]
-    return np.minimum(out + 0.03 * hsv(s.tonal_hue) * _glow(c)[:, None], 1.0)
+    idle = 0.03 * hsv(s.tonal_hue) * _glow(c)[:, None] * small_ones(c)[c.label][:, None]
+    return np.minimum(out + idle, 1.0)
 
 
 EFFECTS.update({"equalizer": equalizer, "pulse": pulse, "melody": melody})
 
 
-_WORKERS = min(8, os.cpu_count() or 1)
+_WORKERS = min(4, os.cpu_count() or 1)  # more only adds contention on a 4 core Deck
 _POOL = ThreadPoolExecutor(_WORKERS)
 
 
@@ -774,15 +793,69 @@ def _chunks(c: Canvas, count: int) -> list[Canvas]:
     ]
 
 
+# Effects are smooth, so they are evaluated on every SCALE-th pixel in both
+# directions and enlarged again (about SCALE**2 times less work, which is what
+# keeps busy effects at frame rate on a handheld). Outlines stay crisp because
+# the enlarged image is masked with the full resolution segments.
+SCALE = 4
+
+_low: tuple | None = None
+_low_lock = threading.Lock()
+
+
+def _reduced(c: Canvas, k: int):
+    """The canvas sampled every `k` pixels, the full size segment mask (0/255)
+    and which samples of the small image are inside a segment."""
+    global _low
+    with _low_lock:
+        if _low is not None and _low[0] is c:
+            return _low[1:]
+        h, w = c.shape
+        full = lambda a, dtype: np.zeros(h * w, dtype)
+        planes = []
+        for values, dtype in ((c.label, np.int32), (c.x, np.float32), (c.y, np.float32),
+                              (c.edge, np.float32), (c.rise, np.float32)):
+            plane = full(values, dtype)
+            plane[c.index] = values
+            planes.append(plane.reshape(h, w)[k // 2 :: k, k // 2 :: k])
+        label, x, y, edge, rise = planes
+        index = np.flatnonzero(label)
+        small = replace(c, shape=label.shape, index=index, label=label.ravel()[index],
+                        x=x.ravel()[index], y=y.ravel()[index],
+                        edge=edge.ravel()[index], rise=rise.ravel()[index])
+        mask = np.zeros(h * w, np.uint8)
+        mask[c.index] = 255
+        covered = ((label > 0) * 255).astype(np.uint8)
+        _low = (c, small, mask.reshape(h, w), covered)
+        return _low[1:]
+
+
+def _enlarge(small: np.ndarray, shape: tuple[int, int], mask: np.ndarray,
+             covered: np.ndarray) -> np.ndarray:
+    """Scale `small` up to `shape`, letting colours spill one sample into the
+    gaps beside the segments so outlines do not shrink, then mask."""
+    spill = cv2.dilate(small, None)
+    cv2.copyTo(small, covered, spill)
+    small = spill
+    big = cv2.resize(small, (shape[1], shape[0]), interpolation=cv2.INTER_LINEAR)
+    return cv2.bitwise_and(big, big, mask=mask)
+
+
 def draw(c: Canvas, effect: str, t: float = 0.0, brightness: float = 1.0,
-         signals: Signals | None = None) -> np.ndarray:
+         signals: Signals | None = None, scale: int | None = None) -> np.ndarray:
     """A uint8 BGR image of the canvas' size; black outside the segments.
-    `signals` is the music, for effects that listen (see `uses_signals`)."""
-    out = np.zeros((c.shape[0] * c.shape[1], 3), np.uint8)
+    `signals` is the music, for effects that listen (see `uses_signals`).
+    `scale` > 1 draws on a coarser grid and enlarges (default SCALE)."""
+    k = SCALE if scale is None else scale
+    source, mask, covered = _reduced(c, k) if k > 1 else (c, None, None)
+    out = np.zeros((source.shape[0] * source.shape[1], 3), np.uint8)
 
     def work(part: Canvas) -> None:
         colors = _call(effect, part, t, signals) * (255.0 * brightness)
         out[part.index] = np.clip(colors, 0, 255).astype(np.uint8)
 
-    list(_POOL.map(work, _chunks(c, _WORKERS)))
-    return out.reshape(*c.shape, 3)
+    list(_POOL.map(work, _chunks(source, _WORKERS)))
+    out = out.reshape(*source.shape, 3)
+    if mask is None:
+        return out
+    return _enlarge(out, c.shape, mask, covered)

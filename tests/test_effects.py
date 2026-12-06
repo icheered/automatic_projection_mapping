@@ -36,6 +36,8 @@ def two_segments():
     lab = np.zeros((100, 120), np.int32)
     lab[10:50, 10:50] = 1
     lab[50:90, 60:110] = 2
+    lab[12:20, 70:74] = 3  # small things, which the music effects light
+    lab[30:38, 80:85] = 4
     return lab
 
 
@@ -127,3 +129,10 @@ def test_fireworks_come_one_at_a_time_with_dark_in_between():
         assert b["launch"] >= a["launch"] + effects.RISE + effects.LIFE - 1e-9
     just_before = bursts[12]["launch"] - 0.01
     assert effects.draw(c, "fireworks", just_before).max() < 20
+
+
+@pytest.mark.parametrize("name", ["equalizer", "melody"])
+def test_music_effects_skip_big_segments(name):
+    lab = two_segments()
+    img = effects.draw(effects.camera_canvas(lab), name, 0.0, 1.0, effects.Signals.silent())
+    assert not img[lab == 1].any() and not img[lab == 2].any()
