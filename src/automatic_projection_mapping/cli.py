@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import audio, effects, segment
+from . import audio, effects, lasers, segment
 from .debug import write_debug
 from .mapping import Mapping
 from .render import render
@@ -237,6 +237,25 @@ def cmd_serve(a) -> None:
         stop()
 
 
+def cmd_laser(a) -> None:
+    from .scan import SDLProjector
+
+    proj = SDLProjector(a.proj_size, a.display)
+    frames, start = 0, time.monotonic()
+    try:
+        while True:
+            t = time.monotonic() - start
+            if a.seconds is not None and t >= a.seconds:
+                break
+            proj.show(lasers.render(a.preset, a.proj_size, t * a.speed, a.brightness, a.beam))
+            frames += 1
+            time.sleep(max(0.0, frames / a.fps - (time.monotonic() - start)))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        proj.close()
+
+
 def cmd_listen(a) -> None:
     """Print what the analysis hears; for checking the audio source."""
     listener = audio.Listener(a.audio_source)
@@ -361,6 +380,17 @@ def main() -> None:
                    "listen (default: what the computer plays)")
     _effect_args(y, "party")
     y.set_defaults(fn=cmd_play)
+
+    ls = sub.add_parser("laser", help="thin lines and points on black, for smoke (no scan)")
+    ls.add_argument("preset", nargs="?", choices=lasers.NAMES, default="show")
+    ls.add_argument("--proj-size", type=_pair, default=(1920, 1080), metavar="WxH")
+    ls.add_argument("--display", type=int, default=None)
+    ls.add_argument("--fps", type=float, default=30.0)
+    ls.add_argument("--speed", type=float, default=1.0)
+    ls.add_argument("--brightness", type=float, default=1.0)
+    ls.add_argument("--beam", type=int, default=2, help="line width in pixels (1: one pixel)")
+    ls.add_argument("--seconds", type=float, default=None)
+    ls.set_defaults(fn=cmd_laser)
 
     pv = sub.add_parser("preview", help="run an effect in a window on this computer")
     pv.add_argument("scan", nargs="?", help="scan folder (default: the latest)")

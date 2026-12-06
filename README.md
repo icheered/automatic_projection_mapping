@@ -13,6 +13,7 @@ uv run apm show projector.png                                # Esc/q to close
 uv run --group segment apm segment mapping.npz               # -> segments.npz + preview (SAM 2)
 uv run apm compose segments.npz --effect fill                # still, camera space -> overlay.png
 uv run apm play mapping.npz segments.npz --effect party      # animate; Esc/q to stop
+uv run apm laser tunnel                                      # lines/points on black, for smoke; no scan needed
 uv run apm preview --effect equalizer                        # window on this computer, no projector;
                                                              # reloads effects.py on save, </> switch effect
 uv run pytest
@@ -51,6 +52,10 @@ pick another source with `--audio-source`): equalizer (the spectrum runs left to
 every book is a level meter with a peak cap), pulse (rings leave an object on every beat,
 coloured by the harmony) and melody (pitch classes light their own column, at the height of the
 melody). Effects take an optional `signals` argument (`audio.Signals`); with none they see silence.
+Laser mode (control page, or `apm laser <preset>`): the picture is black with a few thin lines
+and points, which show up as beams and sheets of light in smoke. Presets ignore the scan:
+dots, comets (points), curtain, fan, sweep, ribbon (sheets), polygons, tunnel (outlines) and
+show (cycles all). The beam width slider goes down to a single pixel.
 inspect (solid colour per segment, for checking the segmentation) and tour (one
 segment at a time; `--speed 0.5` to go slower).
 `segment` needs the optional `segment` dependency group (PyTorch, ~GBs, plus a model

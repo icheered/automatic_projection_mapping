@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import audio, effects, remote, segment
+from . import audio, effects, lasers, remote, segment
 from .debug import write_debug
 from .mapping import Mapping
 from .scan import WindowClosed
@@ -80,8 +80,10 @@ class Stage:
         self.listener: audio.Listener | None = None
         self.folder = latest_scan(self.workdir)
         self.effect = "party"
+        self.laser = "show"
+        self.beam = 2  # laser line width in projector pixels
         self.speed = self.brightness = 1.0
-        self.mode = "idle"  # idle | aim | off | scan | play
+        self.mode = "idle"  # idle | aim | off | scan | play | laser | white
         self.canvas = None
         self.idle = None
         self.progress: dict | None = None
@@ -172,6 +174,7 @@ class Stage:
         status = dict(
             display=self.projector is not None, mode=self.mode,
             effect=self.effect, effects=sorted(effects.EFFECTS),
+            lasers=lasers.NAMES, laser=self.laser, beam=self.beam,
             speed=self.speed, brightness=self.brightness,
             selected=self.scan_name(self.folder) if self.folder else None,
             scans=[self._describe(f) for f in self.scan_folders()],
@@ -224,7 +227,17 @@ class Stage:
             if command.get("effect") in effects.EFFECTS:
                 self.effect = command["effect"]
             self.play()
+        elif action == "laser":  # needs no scan: just the projector's size
+            if command.get("preset") in lasers.NAMES:
+                self.laser = command["preset"]
+            if self.open_display():
+                if self.mode != "laser":
+                    self.started = time.monotonic()
+                self.mode = "laser"
+                self.canvas = None
+                self.publish(f"laser: {self.laser}")
         elif action == "set":
+            self.beam = int(np.clip(command.get("beam", self.beam), 1, 8))
             self.speed = float(np.clip(command.get("speed", self.speed), 0.05, 5))
             self.brightness = float(
                 np.clip(command.get("brightness", self.brightness), 0.0, 1.0))
@@ -502,6 +515,9 @@ class Stage:
             t = (time.monotonic() - self.started) * self.speed
             return effects.draw(self.canvas, self.effect, t, self.brightness,
                                 self.signals())
+        if self.mode == "laser":
+            t = (time.monotonic() - self.started) * self.speed
+            return lasers.render(self.laser, self.size, t, self.brightness, self.beam)
         if self.mode == "off":
             return np.zeros((h, w), np.uint8)
         if self.mode == "white":
@@ -530,7 +546,7 @@ class Stage:
             while self.running:
                 tick = time.monotonic()
                 self.step()
-                rate = self.fps if self.mode == "play" else 10.0
+                rate = self.fps if self.mode in ("play", "laser") else 10.0
                 time.sleep(max(0.0, 1.0 / rate - (time.monotonic() - tick)))
         except KeyboardInterrupt:
             pass
