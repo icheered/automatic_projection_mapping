@@ -261,6 +261,17 @@ def make_app(
             raise web.HTTPNotFound()
         return web.FileResponse(path)
 
+    async def command(request):
+        """For scripts (the hotkey): the same commands the control page sends."""
+        try:
+            data = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="expected a JSON command") from None
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(text="expected a JSON command")
+        hub.commands.put(data)
+        return web.Response(text="ok\n")
+
     async def socket_handler(request):
         ws = web.WebSocketResponse(max_msg_size=32 * 1024 * 1024, heartbeat=20)
         await ws.prepare(request)
@@ -279,6 +290,7 @@ def make_app(
         web.get("/pair.png", code(f"{camera_url}/?t={token}")),
         web.get("/preview/{name}", preview),
         web.get("/ws", socket_handler),
+        web.post("/command", command),
     ])
     return app
 

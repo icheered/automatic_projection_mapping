@@ -133,3 +133,17 @@ def test_paired_browser_needs_only_the_address(tmp_path):
         assert asyncio.run(run()) == ("/camera", "/")
     finally:
         stop()
+
+
+def test_toggle_shows_the_output_and_hides_it_again(tmp_path):
+    add_scan(tmp_path, "a", segmented=True)
+    stage, hub, windows = make_stage(tmp_path)
+    hub.commands.put({"action": "toggle", "effect": "neon"})
+    stage.step()
+    assert stage.mode == "play" and stage.effect == "neon" and stage.projector is not None
+    hub.commands.put({"action": "toggle"})
+    stage.step()
+    assert windows[0].closed and stage.projector is None
+    hub.commands.put({"action": "toggle"})
+    stage.step()
+    assert stage.mode == "play" and stage.effect == "neon" and len(windows) == 2

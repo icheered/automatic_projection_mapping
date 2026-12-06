@@ -206,6 +206,11 @@ class Stage:
         action = command.get("action")
         if action == "display":
             self.open_display() if command.get("on") else self.close_display()
+        elif action == "toggle":  # the hotkey: show the output, or hide it
+            if self.projector is not None:
+                self.close_display("projector window closed")
+            else:
+                self.handle({**command, "action": "play"})
         elif action == "play":
             if command.get("effect") in effects.EFFECTS:
                 self.effect = command["effect"]
